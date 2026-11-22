@@ -159,7 +159,7 @@
             <th>請假扣薪</th>
             <th>未上班扣薪</th>
             <th>代付</th>
-            <th>借支</th>
+            <th>借支（10日扣）</th>
             <th class="lunch-col">便當費</th>
             <th>5日發薪</th>
             <th>10日發薪</th>
@@ -351,7 +351,7 @@
         ※ 代付欄位預設為避免10日發薪小於0所需的金額（5日發薪超出實領合計的差額），可直接輸入修改。
       </p>
       <p class="hint-text">
-        ※ 借支欄位為真實借支扣款，會實際減少5日發薪與實領合計，可直接輸入修改。
+        ※ 借支欄位為真實借支扣款，會從10日發薪與實領合計扣除，可直接輸入修改。
       </p>
     </template>
 
@@ -1705,7 +1705,7 @@ function calcFirstPaymentFixedDeductions(r) {
   );
 }
 
-// 5日發薪（未扣除代付前），用於推算代付預設值，避免與 calcFirstPayment 互相循環呼叫。
+// 5日發薪（未扣除代付前），不含10日扣除的借支，用於推算代付預設值。
 function calcFirstPaymentBeforeAdvance(r) {
   if (!r) return 0;
   return Math.max(
@@ -1719,8 +1719,7 @@ function calcFirstPaymentBeforeAdvance(r) {
       (Number(r.healthInsurance) || 0) -
       (Number(r.dependentHealth) || 0) -
       (Number(r.mutualAid) || 0) -
-      (Number(r.lunchFee) || 0) -
-      getLoanDeduction(r),
+      (Number(r.lunchFee) || 0),
   );
 }
 
@@ -1737,7 +1736,7 @@ function getLoanAdvance(r) {
   return calcLoanAdvanceDefault(r);
 }
 
-// 真實借支扣款，比照勞保/健保/便當費：同時從5日發薪與實領合計扣除。
+// 真實借支扣款從實領合計扣除，並由10日發薪補差額承擔。
 function getLoanDeduction(r) {
   if (!r) return 0;
   return Math.max(0, Number(r.loanDeduction) || 0);
@@ -4171,7 +4170,6 @@ function buildSlipPrintData(r, mode, options = {}) {
       ${deductRow("減項互助金", r.mutualAid)}
       ${deductRow("便當費", r.lunchFee)}
       ${deductRow("代付", getLoanAdvance(r))}
-      ${deductRow("借支", getLoanDeduction(r))}
       <tr class="total-row"><th>5日實發</th><td class="gross">${n(calcFirstPayment(r))}</td></tr>
       <tr><th>申報所得（投保薪資-請假/曠職/遲到早退）</th><td class="gross">${n(calcReportedIncome(r))}</td></tr>
     `;
