@@ -215,9 +215,11 @@ service cloud.firestore {
         || (isMobileStaff() && resource.data.uid == request.auth.uid);
       allow update: if isStaff()
         || (isMobileStaff() && resource.data.uid == request.auth.uid);
-      allow delete: if (isStaff() || isMobileStaff())
-        && resource.data.uid == request.auth.uid
-        && resource.data.status == 'pending';
+      // 本人可刪自己的待審紀錄；主管/HR 可刪已核准紀錄（例如清除重複申請）
+      allow delete: if ((isStaff() || isMobileStaff())
+          && resource.data.uid == request.auth.uid
+          && resource.data.status == 'pending')
+        || isLeaveApprover();
     }
 
     // Overtime requests: same rules as leave requests
@@ -229,9 +231,11 @@ service cloud.firestore {
         || (isMobileStaff() && resource.data.uid == request.auth.uid);
       allow update: if isStaff()
         || (isMobileStaff() && resource.data.uid == request.auth.uid);
-      allow delete: if (isStaff() || isMobileStaff())
-        && resource.data.uid == request.auth.uid
-        && resource.data.status == 'pending';
+      // 本人可刪自己的待審紀錄；主管/HR 可刪已核准紀錄（例如清除重複申請）
+      allow delete: if ((isStaff() || isMobileStaff())
+          && resource.data.uid == request.auth.uid
+          && resource.data.status == 'pending')
+        || isLeaveApprover();
     }
 
     // Leave quota: all staff can read; only admin/manager can write
