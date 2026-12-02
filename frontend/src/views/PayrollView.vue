@@ -575,12 +575,6 @@
                 −{{ calcPartialMonthDeduction(detailRecord).toLocaleString() }}
               </td>
             </tr>
-            <tr v-if="getLoanAdvance(detailRecord) > 0">
-              <th>代付</th>
-              <td class="num deduct">
-                −{{ getLoanAdvance(detailRecord).toLocaleString() }}
-              </td>
-            </tr>
             <tr v-if="getLoanDeduction(detailRecord) > 0">
               <th>借支</th>
               <td class="num deduct">
@@ -739,6 +733,12 @@
               <th>申報所得（投保薪資-請假/曠職/遲到早退）</th>
               <td class="num">
                 {{ calcReportedIncome(detailRecord).toLocaleString() }}
+              </td>
+            </tr>
+            <tr v-if="getLoanAdvance(detailRecord) > 0">
+              <th>代付（挪移5日發薪至10日，不影響實領合計）</th>
+              <td class="num transfer">
+                −{{ getLoanAdvance(detailRecord).toLocaleString() }}
               </td>
             </tr>
             <tr class="sep">
@@ -1821,6 +1821,7 @@ const vietnamesePayslipLabels = {
   借款利息: "Tiền lãi vay",
   實領薪資: "Lương thực nhận",
   申報所得: "Thu nhập khai báo",
+  代付: "Tạm chuyển sang kỳ lương ngày 10",
   五日發薪: "Lương ngày 5",
   十日發薪: "Lương ngày 10",
   出勤記錄: "Ghi chép chấm công",
@@ -4169,7 +4170,7 @@ function buildSlipPrintData(r, mode, options = {}) {
       ${deductRow("健保費（眷屬）", r.dependentHealth)}
       ${deductRow("減項互助金", r.mutualAid)}
       ${deductRow("便當費", r.lunchFee)}
-      ${deductRow("代付", getLoanAdvance(r))}
+      ${getLoanAdvance(r) > 0 ? `<tr><th>代付（挪移至10日發薪，不影響實領合計）</th><td class="transfer">−${n(getLoanAdvance(r))}</td></tr>` : ""}
       <tr class="total-row"><th>5日實發</th><td class="gross">${n(calcFirstPayment(r))}</td></tr>
       <tr><th>申報所得（投保薪資-請假/曠職/遲到早退）</th><td class="gross">${n(calcReportedIncome(r))}</td></tr>
     `;
@@ -4246,6 +4247,7 @@ function buildSlipPrintData(r, mode, options = {}) {
       ${deductRow("借款利息", r.loanInterest)}
       <tr class="total-row"><th>${labelText("實領薪資")}</th><td class="gross">${n(calcGrossPay(r))}</td></tr>
       <tr class="sep"><th>${labelText("申報所得（投保薪資-請假/曠職/遲到早退）", "申報所得")}</th><td class="gross">${n(calcReportedIncome(r))}</td></tr>
+      ${getLoanAdvance(r) > 0 ? `<tr><th>${labelText("代付（挪移5日發薪至10日，不影響實領合計）", "代付")}</th><td class="transfer">−${n(getLoanAdvance(r))}</td></tr>` : ""}
       <tr class="sep"><th>${labelText("5日發薪（投保薪資＋申報加班費－請假/曠職/遲到早退－保費/互助金/便當費）", "五日發薪")}</th><td class="gross">${n(calcFirstPayment(r))}</td></tr>
       <tr><th>${labelText("10日發薪（補差額）", "十日發薪")}</th><td class="${calcSecondPayment(r) < 0 ? "deduct" : "gross"}">${n(calcSecondPayment(r))}</td></tr>
     `;
@@ -4318,6 +4320,7 @@ function buildSlipDocumentHtml(bodyHtml, orientation, baseFontSize = 20, options
       tr.sub td { text-align: left; white-space: normal; }
       tr.total-row th, tr.total-row td { border-top: 2px solid #555; font-weight: 700; font-size: 1.05em; }
       .deduct { color: #b71c1c; }
+      .transfer { color: #795548; font-style: italic; }
       .gross { color: #1a237e; font-weight: 700; }
       .ot { color: #2e7d32; }
       .meal { color: #e65100; }
@@ -4655,6 +4658,10 @@ function mealTotals(r) {
 }
 .deduct {
   color: #c62828;
+}
+.transfer {
+  color: #795548;
+  font-style: italic;
 }
 .gross {
   font-weight: 700;
