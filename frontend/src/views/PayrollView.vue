@@ -4214,8 +4214,6 @@ function buildSlipPrintData(r, mode, options = {}) {
         return `<tr class="sub"><th>${le.date} ${parts.join("/")}</th><td class="deduct">−${n(le.deduction)}</td></tr>`;
       })
       .join("");
-    const officialOvertimePay = calcOfficialOvertimePay(r);
-    const officialOvertimeHours = calcOfficialOvertimeHours(r);
 
     bodyRows = `
       <tr><th>${labelText("薪資類型")}</th><td>${r.salaryType || ""}</td></tr>
@@ -4226,7 +4224,6 @@ function buildSlipPrintData(r, mode, options = {}) {
       <tr class="sep"><th>${salaryType === "時薪" ? `${labelText("底薪")}（${hourlyFormulaText}）` : labelText("底薪")}</th><td>${n(displayBaseSalary(r))}</td></tr>
       ${r.bonusTotal > 0 ? `<tr><th>${labelText("固定獎金合計")}</th><td>+${n(r.bonusTotal)}</td></tr>${bonuses}` : ""}
       ${r.otPay > 0 ? `<tr><th>${labelText(`加班費合計（實際，${h1(r.otHours)}h）`, "加班費合計")}</th><td class="ot">+${n(r.otPay)}</td></tr>${otRows}` : ""}
-      ${officialOvertimePay > 0 && officialOvertimePay !== r.otPay ? `<tr><th>加班費（申報，${h1(officialOvertimeHours)}h）</th><td class="ot">+${n(officialOvertimePay)}</td></tr>` : ""}
       ${calcMealAllowance(r) > 0 ? `<tr><th>${labelText("伙食費合計")}</th><td class="meal">+${n(calcMealAllowance(r))}</td></tr>${mealRows}` : ""}
       ${leaveRows ? `<tr><th>${labelText("請假扣薪合計")}</th><td class="deduct">−${n(calcLeaveDeduction(r))}</td></tr>${leaveRows}` : ""}
       ${calcPartialMonthDeduction(r) > 0 ? `<tr><th>${labelText(`未上班扣薪（${calcPartialMonthNoWorkDays(r)}天）`, "未上班扣薪")}</th><td class="deduct">−${n(calcPartialMonthDeduction(r))}</td></tr>` : ""}
