@@ -369,15 +369,6 @@
                     </template>
                   </template>
                 </td>
-                import { findOrderFolderOnNas } from "../firebase"; //
-                搜尋建議路徑 async function suggestFolderPath(item) { if (!item
-                || !item.orderNumber) return; item.suggesting = true;
-                item.suggestedPath = ""; try { const result = await
-                findOrderFolderOnNas(item.orderNumber); if (result &&
-                result.found && result.folderPath) { item.suggestedPath =
-                result.folderPath; } else { alert(result?.message ||
-                "查無建議路徑"); } } catch (e) { alert(e?.message || e); }
-                finally { item.suggesting = false; } }
               </tr>
             </tbody>
           </table>

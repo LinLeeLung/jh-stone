@@ -2595,11 +2595,12 @@ async function synologySearchFileByName({ baseUrl, sid, rootPath, fileName }) {
   const taskid = startJson?.data?.taskid;
   if (!taskid) return null;
 
-  // ~10s total: keep it tight so callers can fall through to Strategy 3
-  // (deterministic directory traversal) quickly when this scan is unhelpful.
+  // ~30s total. FileStation.Search 在大樹上可能要 10-30 秒才掃得到
+  // （實測：Universal Search 索引查不到的檔案，File Station 即時掃描找得到）。
+  // finished:true 會提早 break，所以快速掃完的情況不會傻等。
   const pollDelays = [
     200, 300, 500, 500, 500, 500, 500, 500, 500, 500, 1000, 1000, 1000, 1000,
-    1000, 1000,
+    1000, 1000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000,
   ];
   let foundPath = null;
   for (let i = 0; i < pollDelays.length; i++) {
@@ -2655,7 +2656,8 @@ async function synologySearchFileByName({ baseUrl, sid, rootPath, fileName }) {
   // ── Strategy 3: Deterministic directory traversal (100% reliable) ──
   // List customer folders → find order subfolder by name → return PDF path
   try {
-    const orderMatch = stemName.match(/(\d{5})([A-Z]{3})$/i);
+    // 允許數字與客戶代碼之間夾雜非英文字元（例：28733補ACU、27463-1AGR、214-2ABB）
+    const orderMatch = stemName.match(/(\d{3,5})[^A-Za-z]*([A-Z]{3})$/i);
     if (orderMatch) {
       const customerCode = orderMatch[2].toUpperCase();
       const customerNumber = CUSTOMER_CODE_LOOKUP[customerCode] || "";
@@ -2688,13 +2690,24 @@ async function synologySearchFileByName({ baseUrl, sid, rootPath, fileName }) {
 
       const dirFolders = customerFolders.filter((f) => f.isdir);
 
-      // Narrow down: find customer folders containing customer code or number
-      const candidates = dirFolders.filter((f) => {
-        const name = String(f.name || "").toUpperCase();
+      // Narrow down: find customer folders containing customer code or number.
+      // 客戶編號可能去掉前導零出現（例：073 → 「73-000+弘第」），
+      // 用數字邊界比對避免誤抓（例如 173、730 不算命中 73）。
+      const customerNumberStripped = String(customerNumber || "").replace(
+        /^0+/,
+        "",
+      );
+      const strippedBoundary = customerNumberStripped
+        ? new RegExp(`(^|[^0-9])${customerNumberStripped}([^0-9]|$)`)
+        : null;
+      const matchesCustomer = (rawName) => {
+        const name = String(rawName || "").toUpperCase();
         if (name.includes(customerCode)) return true;
         if (customerNumber && name.includes(customerNumber)) return true;
+        if (strippedBoundary && strippedBoundary.test(name)) return true;
         return false;
-      });
+      };
+      const candidates = dirFolders.filter((f) => matchesCustomer(f.name));
 
       // BFS expansion: NAS may have an extra "category" folder layer between
       // rootPath and the real customer folder (e.g. "900+菲爾體系所有訂單…"),
@@ -2731,13 +2744,9 @@ async function synologySearchFileByName({ baseUrl, sid, rootPath, fileName }) {
                 sid,
                 folderPath: topPath,
               });
-              return subEntries.filter((s) => {
-                if (!s.isdir) return false;
-                const n = String(s.name || "").toUpperCase();
-                if (n.includes(customerCode)) return true;
-                if (customerNumber && n.includes(customerNumber)) return true;
-                return false;
-              });
+              return subEntries.filter(
+                (s) => s.isdir && matchesCustomer(s.name),
+              );
             } catch (_) {
               return [];
             }
@@ -2768,12 +2777,22 @@ async function synologySearchFileByName({ baseUrl, sid, rootPath, fileName }) {
             sid,
             folderPath,
           });
-          // Look for subfolder starting with order number
-          const orderFolder = subEntries.find((sf) => {
-            if (!sf.isdir) return false;
-            const sfName = String(sf.name || "").toUpperCase();
-            return sfName.startsWith(stemName.toUpperCase());
-          });
+          // Look for subfolder starting with (or containing) the order number.
+          // NAS 上有兩種命名：「28733補ACU _ QJ-1201…」（訂單號開頭）與
+          // 「115-01-13+26887補ACU DT-202…」（日期開頭），兩種都要能命中。
+          const stemUpper = stemName.toUpperCase();
+          const subDirs = subEntries.filter((sf) => sf.isdir);
+          const orderFolder =
+            subDirs.find((sf) =>
+              String(sf.name || "")
+                .toUpperCase()
+                .startsWith(stemUpper),
+            ) ||
+            subDirs.find((sf) =>
+              String(sf.name || "")
+                .toUpperCase()
+                .includes(stemUpper),
+            );
           if (orderFolder) {
             const orderFolderPath =
               orderFolder.path || `${folderPath}/${orderFolder.name}`;
@@ -4556,7 +4575,10 @@ async function resolveExistingOrderFolderPath({
   // 解析訂單號取得客戶代碼（英文，如 27298ACU → ACU），再由對照表取客戶編號
   let customerCode = "";
   let customerNumber = "";
-  const orderMatch = normalizedOrderNumber.match(/(\d{5})([A-Z]{3})$/i);
+  // 允許數字與客戶代碼之間夾雜非英文字元（例：28733補ACU、27463-1AGR、214-2ABB）
+  const orderMatch = normalizedOrderNumber.match(
+    /(\d{3,5})[^A-Za-z]*([A-Z]{3})$/i,
+  );
   if (orderMatch) {
     customerCode = orderMatch[2].toUpperCase();
   } else {
