@@ -2779,9 +2779,16 @@ async function synologySearchFileByName({ baseUrl, sid, rootPath, fileName }) {
           });
           // Look for subfolder starting with (or containing) the order number.
           // NAS 上有兩種命名：「28733補ACU _ QJ-1201…」（訂單號開頭）與
-          // 「115-01-13+26887補ACU DT-202…」（日期開頭），兩種都要能命中。
+          // 「115-01-13+26887補ACU DT-202…」（民國日期開頭），兩種都要能命中。
+          // 但要排除系統自動新建的資料夾（西元日期開頭，例：
+          // 「2026-12-03 28139-1-2BCJ 商空間747BCJ …」），以免把誤建的
+          // 重複資料夾當成正確訂單資料夾回傳。
           const stemUpper = stemName.toUpperCase();
-          const subDirs = subEntries.filter((sf) => sf.isdir);
+          const isAutoCreatedName = (name) =>
+            /^\d{4}-\d{2}-\d{2}\s/.test(String(name || "").trim());
+          const subDirs = subEntries.filter(
+            (sf) => sf.isdir && !isAutoCreatedName(sf.name),
+          );
           const orderFolder =
             subDirs.find((sf) =>
               String(sf.name || "")
