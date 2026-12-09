@@ -913,13 +913,15 @@
     <div v-if="tab === 'quota' && isManager" class="tab-content">
       <h3>假別配額管理</h3>
       <p class="hint">
-        設定每位員工的年度請假配額（天數）。假單最終核准時自動扣除已用天數。
+        設定每位員工的年度請假配額（天數）。假單最終核准時自動扣除已用天數。<br />
+        特休依到職日年資自動計算（滿6個月3天、滿1年累計10天、滿3年14天、滿5年15天、滿10年起每年+1天，上限30天），進入本頁時自動更新，無法手動修改。
       </p>
       <p v-if="loadingQuota" class="loading">載入中…</p>
       <table v-else class="rec-table quota-table">
         <thead>
           <tr>
             <th>員工</th>
+            <th>到職日</th>
             <th v-for="(v, k) in QUOTA_TYPES" :key="k">{{ v.label }}（天）</th>
             <th>操作</th>
           </tr>
@@ -927,12 +929,19 @@
         <tbody>
           <tr v-for="q in quotaList" :key="q.uid">
             <td>{{ q.name }}</td>
+            <td>{{ q.startDate || "—" }}</td>
             <td v-for="(v, k) in QUOTA_TYPES" :key="k">
               <input
                 type="number"
                 min="0"
                 v-model.number="q[k].total"
                 class="quota-input"
+                :disabled="k === 'annual' && !!q.startDate"
+                :title="
+                  k === 'annual' && q.startDate
+                    ? '特休依到職日年資自動計算'
+                    : ''
+                "
               />
               <small>（已用 {{ q[k]?.used ?? 0 }}）</small>
             </td>
@@ -941,7 +950,7 @@
             </td>
           </tr>
           <tr v-if="!quotaList.length">
-            <td :colspan="2 + Object.keys(QUOTA_TYPES).length" class="empty">
+            <td :colspan="3 + Object.keys(QUOTA_TYPES).length" class="empty">
               尚無配額資料，請點「為所有員工建立配額」
             </td>
           </tr>
@@ -2752,9 +2761,24 @@ async function loadQuotas() {
     const quotaByUid = new Map(
       quotaSnap.docs.map((d) => [d.id, { uid: d.id, ...d.data() }]),
     );
-    quotaList.value = buildActiveStaffRows(staffSnap, usersSnap)
+    const rows = buildActiveStaffRows(staffSnap, usersSnap)
       .map((staff) => makeQuotaRow(staff, quotaByUid.get(staff.uid)))
       .sort(sortQuotaRows);
+
+    // 特休自動計算：依到職日年資自動同步特休總天數（已用天數不變）
+    for (const q of rows) {
+      if (!q.startDate) continue;
+      const days = calcAnnualLeaveDays(q.startDate);
+      if ((q.annual?.total ?? 0) === days) continue;
+      q.annual = { ...q.annual, total: days };
+      if (quotaByUid.has(q.uid)) {
+        updateDoc(doc(db, "leaveQuota", q.uid), {
+          "annual.total": days,
+          updatedAt: serverTimestamp(),
+        }).catch((e) => console.warn("自動更新特休失敗", q.name, e));
+      }
+    }
+    quotaList.value = rows;
   } finally {
     loadingQuota.value = false;
   }
@@ -2819,19 +2843,22 @@ async function initQuotaForAll() {
 }
 
 // ── 勞基法特休計算（依到職日年資）─────────────────────────────────────────────
-// 勞基法第38條：6個月3天、1年7天、2年10天、3年14天、5年15天、10年起每年+1天（上限30天）
-function calcAnnualLeaveDays(startDateStr) {
+// 公司規則（見特休計算文件）：
+//   滿6個月：3天；滿1年：再給7天（累計10天）；滿2年：10天；滿3年：14天；
+//   滿5年：15天；滿10年起每滿1年加1天（上限30天）
+// 例：到職114-08-25，115-02-25滿6個月有3天，115-08-25滿1年再7天，小計10天
+function calcAnnualLeaveDays(startDateStr, baseDate = new Date()) {
   if (!startDateStr) return 0;
   const start = new Date(startDateStr);
-  const today = new Date();
+  if (Number.isNaN(start.getTime())) return 0;
   let months =
-    (today.getFullYear() - start.getFullYear()) * 12 +
-    (today.getMonth() - start.getMonth());
-  if (today.getDate() < start.getDate()) months--;
+    (baseDate.getFullYear() - start.getFullYear()) * 12 +
+    (baseDate.getMonth() - start.getMonth());
+  if (baseDate.getDate() < start.getDate()) months--;
   if (months < 6) return 0;
   if (months < 12) return 3;
   const years = Math.floor(months / 12);
-  if (years < 2) return 7;
+  // 滿1年＝滿6個月的3天＋滿1年的7天＝10天；滿2年依勞基法也是10天
   if (years < 3) return 10;
   if (years < 5) return 14;
   if (years < 10) return 15;

@@ -531,7 +531,7 @@
               v-if="detailRecord.otDetail && detailRecord.otDetail.length"
             >
               <tr
-                v-for="(ot, i) in detailRecord.otDetail"
+                v-for="(ot, i) in sortOtDetailByDate(detailRecord.otDetail)"
                 :key="'dot' + i"
                 class="sub"
               >
@@ -1751,9 +1751,17 @@ function isPerformanceSalary(r) {
   return String(r?.salaryType || "").trim() === "營業額1%";
 }
 
+function sortOtDetailByDate(list) {
+  return [...(Array.isArray(list) ? list : [])].sort((a, b) => {
+    const na = normalizeDateStr(a?.date) || String(a?.date || "");
+    const nb = normalizeDateStr(b?.date) || String(b?.date || "");
+    return na.localeCompare(nb);
+  });
+}
+
 function getEffectiveOfficialOvertimeDetail(r) {
   const details = Array.isArray(r?.otDetailOfficial) ? r.otDetailOfficial : [];
-  return details.filter((ot) => !isWeekendDate(ot?.date));
+  return sortOtDetailByDate(details.filter((ot) => !isWeekendDate(ot?.date)));
 }
 
 function calcOfficialOvertimePay(r) {
@@ -3606,7 +3614,10 @@ function buildAttendanceRows(r, mode, options = {}) {
     workHoursByDate.set(d, (workHoursByDate.get(d) || 0) + h);
   };
 
-  const otRows = mode === "first" ? getEffectiveOfficialOvertimeDetail(r) : r.otDetail || [];
+  const otRows =
+    mode === "first"
+      ? getEffectiveOfficialOvertimeDetail(r)
+      : sortOtDetailByDate(r.otDetail);
   for (const ot of otRows) {
     const hours = Number(ot.hours) || 0;
     const pay = Number(ot.pay) || 0;
@@ -4183,7 +4194,7 @@ function buildSlipPrintData(r, mode, options = {}) {
       )
       .join("");
 
-    const otRows = (r.otDetail || [])
+    const otRows = sortOtDetailByDate(r.otDetail)
       .map(
         (ot) =>
           `<tr class="sub"><th>${ot.date}（${h1(ot.hours)}h）</th><td class="ot">+${n(ot.pay)}</td></tr>`,
