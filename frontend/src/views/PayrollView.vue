@@ -4126,9 +4126,20 @@ function buildSlipPrintData(r, mode, options = {}) {
       : "";
 
   const salaryType = String(r.salaryType || "月薪");
-  const dailyRate = formatRate(calcDailyRate(r));
-  const hourlyRate = formatRate(calcHourlyRate(r));
-  const minuteRate = formatRate(calcMinuteRate(r));
+  // 5日薪資單（月薪）：日薪/時薪/分薪以勞保投保薪資換算
+  const insuredBase =
+    mode === "first" && salaryType === "月薪"
+      ? calcLaborInsuranceSalaryBase(r)
+      : 0;
+  const dailyRate = insuredBase
+    ? formatRate(insuredBase / 30)
+    : formatRate(calcDailyRate(r));
+  const hourlyRate = insuredBase
+    ? formatRate(insuredBase / 240)
+    : formatRate(calcHourlyRate(r));
+  const minuteRate = insuredBase
+    ? (insuredBase / 240 / 60).toFixed(1)
+    : formatRate(calcMinuteRate(r));
   const hourlyWorkedHours = salaryType === "時薪" ? getHourlyAttendanceHours(r) : 0;
   const hourlyFormulaText =
     salaryType === "時薪"
