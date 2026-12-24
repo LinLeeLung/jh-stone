@@ -537,7 +537,21 @@
         </table>
 
         <!-- Stage 2 -->
-        <h4 style="margin-top: 24px">{{ t("pending_stage2") }}</h4>
+        <div class="stage2-heading">
+          <h4>{{ t("pending_stage2") }}</h4>
+          <button
+            v-if="isHRRole && stage2PendingCount"
+            class="btn-sm btn-ok"
+            :disabled="bulkApproving"
+            @click="approveAllStage2"
+          >
+            {{
+              bulkApproving
+                ? t("processing")
+                : t("btn_approve_all")(stage2PendingCount)
+            }}
+          </button>
+        </div>
         <table class="rec-table">
           <thead>
             <tr>
@@ -612,11 +626,16 @@
                 </td>
                 <td>{{ r.reviewer1Name || "—" }}</td>
                 <td class="action-cell">
-                  <button class="btn-sm btn-ok" @click="approveLeave(r, 2)">
+                  <button
+                    class="btn-sm btn-ok"
+                    :disabled="bulkApproving"
+                    @click="approveLeave(r, 2)"
+                  >
                     {{ t("btn_approve") }}
                   </button>
                   <button
                     class="btn-sm btn-danger"
+                    :disabled="bulkApproving"
                     @click="openReject(r, 'leave', 2)"
                   >
                     {{ t("btn_reject") }}
@@ -668,11 +687,16 @@
                 </td>
                 <td>{{ r.reviewer1Name || "—" }}</td>
                 <td class="action-cell">
-                  <button class="btn-sm btn-ok" @click="approveOT(r, 2)">
+                  <button
+                    class="btn-sm btn-ok"
+                    :disabled="bulkApproving"
+                    @click="approveOT(r, 2)"
+                  >
                     {{ t("btn_approve") }}
                   </button>
                   <button
                     class="btn-sm btn-danger"
+                    :disabled="bulkApproving"
                     @click="openReject(r, 'ot', 2)"
                   >
                     {{ t("btn_reject") }}
@@ -1620,10 +1644,16 @@ const filteredMine = computed(() => {
 // ── Approval ───────────────────────────────────────────────────────────────
 const approveSubTab = ref("leave");
 const loadingPending = ref(false);
+const bulkApproving = ref(false);
 const pendingLeave1 = ref([]);
 const pendingLeave2 = ref([]);
 const pendingOT1 = ref([]);
 const pendingOT2 = ref([]);
+const stage2PendingCount = computed(() =>
+  approveSubTab.value === "leave"
+    ? pendingLeave2.value.length
+    : pendingOT2.value.length,
+);
 const approvedLeaveByMe = ref([]);
 const approvedOTByMe = ref([]);
 const approvedFilterName = ref("");
@@ -2529,7 +2559,7 @@ async function loadPending() {
 }
 
 // ── Approve leave ──────────────────────────────────────────────────────────
-async function approveLeave(r, stage) {
+async function approveLeave(r, stage, { refresh = true, notify = true } = {}) {
   const reviewer = myName.value || currentUser.value?.email;
   const upd =
     stage === 1
@@ -2549,22 +2579,24 @@ async function approveLeave(r, stage) {
     await updateDoc(doc(db, "leaveRequests", r.id), upd);
     // Deduct quota on final approval
     if (stage === 2) await deductQuota(r.uid, r.type, r.days);
-    loadPending();
+    if (refresh) loadPending();
     // Refresh own quota if approving own request
     if (r.uid === currentUser.value.uid) {
       const qSnap = await getDoc(doc(db, "leaveQuota", currentUser.value.uid));
       if (qSnap.exists()) myQuota.value = qSnap.data();
     }
+    return { success: true };
   } catch (e) {
-    alert("操作失敗：" + e.message);
+    if (notify) alert("操作失敗：" + e.message);
+    return { success: false, error: e?.message || String(e) };
   }
 }
 
 // ── Approve OT ────────────────────────────────────────────────────────────
-async function approveOT(r, stage) {
+async function approveOT(r, stage, { refresh = true, notify = true } = {}) {
   if (Number(r?.effectiveHours) <= 0) {
-    alert("此筆加班與打卡無交集，請改用駁回或先修正打卡紀錄");
-    return;
+    if (notify) alert("此筆加班與打卡無交集，請改用駁回或先修正打卡紀錄");
+    return { success: false, error: "此筆加班與打卡無交集" };
   }
 
   const requestedHours = Number(r?.hours) || 0;
@@ -2602,10 +2634,74 @@ async function approveOT(r, stage) {
         };
   try {
     await updateDoc(doc(db, "overtimeRequests", r.id), upd);
-    loadPending();
+    if (refresh) loadPending();
+    return { success: true };
   } catch (e) {
-    alert("操作失敗：" + e.message);
+    if (notify) alert("操作失敗：" + e.message);
+    return { success: false, error: e?.message || String(e) };
   }
+}
+
+async function approveAllStage2() {
+  if (!isHRRole.value || bulkApproving.value) return;
+
+  const isLeave = approveSubTab.value === "leave";
+  const records = isLeave ? pendingLeave2.value : pendingOT2.value;
+  const duplicateMap = isLeave
+    ? pendingLeaveDupMap.value
+    : pendingOTDupMap.value;
+  const duplicateCount = records.filter((r) => duplicateMap.has(r.id)).length;
+  const invalidOtCount = isLeave
+    ? 0
+    : records.filter((r) => Number(r?.effectiveHours) <= 0).length;
+  const eligible = records.filter(
+    (r) =>
+      !duplicateMap.has(r.id) &&
+      (isLeave || Number(r?.effectiveHours) > 0),
+  );
+
+  if (!eligible.length) {
+    alert(t("approve_all_none")(duplicateCount, invalidOtCount));
+    return;
+  }
+  if (
+    !confirm(
+      t("confirm_approve_all")(
+        eligible.length,
+        duplicateCount,
+        invalidOtCount,
+      ),
+    )
+  )
+    return;
+
+  bulkApproving.value = true;
+  let successCount = 0;
+  const failures = [];
+  try {
+    for (const r of eligible) {
+      const result = isLeave
+        ? await approveLeave(r, 2, { refresh: false, notify: false })
+        : await approveOT(r, 2, { refresh: false, notify: false });
+      if (result?.success) successCount += 1;
+      else failures.push(`${r.name || r.id}：${result?.error || "操作失敗"}`);
+    }
+  } finally {
+    await loadPending();
+    bulkApproving.value = false;
+  }
+
+  const resultMessage = t("approve_all_result")(
+    successCount,
+    failures.length,
+    duplicateCount,
+    invalidOtCount,
+  );
+  alert(
+    failures.length
+      ? `${resultMessage}\n${failures.join("\n")}`
+      : resultMessage,
+  );
 }
 
 // ── Deduct quota helper ────────────────────────────────────────────────────
@@ -2952,6 +3048,22 @@ h4 {
   color: #555;
   margin: 16px 0 8px;
   font-weight: 600;
+}
+.stage2-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 24px 0 8px;
+}
+.stage2-heading h4 {
+  margin: 0;
+}
+.stage2-heading button:disabled,
+.action-cell button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 /* Quota bar */

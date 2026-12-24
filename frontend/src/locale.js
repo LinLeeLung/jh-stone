@@ -110,6 +110,13 @@ const zh = {
   confirm_revoke_stage2: "確定撤回 HR 核准？該申請會回到主管已核准狀態。",
   col_status: "狀態",
   btn_approve: "核准",
+  btn_approve_all: (n) => `一鍵核准全部（${n}）`,
+  confirm_approve_all: (n, duplicateCount, invalidOtCount) =>
+    `確定核准 ${n} 筆第二關申請？\n將略過 ${duplicateCount} 筆重複申請及 ${invalidOtCount} 筆無有效打卡交集的加班申請。`,
+  approve_all_none: (duplicateCount, invalidOtCount) =>
+    `沒有可批次核准的申請（略過重複 ${duplicateCount} 筆、無有效打卡交集 ${invalidOtCount} 筆）。`,
+  approve_all_result: (successCount, failCount, duplicateCount, invalidOtCount) =>
+    `批次核准完成：成功 ${successCount} 筆，失敗 ${failCount} 筆，略過重複 ${duplicateCount} 筆、無有效打卡交集 ${invalidOtCount} 筆。`,
   btn_reject: "拒絕",
   view_attach: "📄 看附件",
   empty_leave: "無待審假單",
@@ -313,6 +320,13 @@ const vi = {
   confirm_revoke_stage2: "Xác nhận hủy duyệt của HR?",
   col_status: "Trạng thái",
   btn_approve: "Duyệt",
+  btn_approve_all: (n) => `Duyệt tất cả một lần (${n})`,
+  confirm_approve_all: (n, duplicateCount, invalidOtCount) =>
+    `Xác nhận duyệt ${n} đơn ở vòng 2?\nSẽ bỏ qua ${duplicateCount} đơn trùng lặp và ${invalidOtCount} đơn tăng ca không có thời gian chấm công hợp lệ.`,
+  approve_all_none: (duplicateCount, invalidOtCount) =>
+    `Không có đơn nào có thể duyệt hàng loạt (bỏ qua ${duplicateCount} đơn trùng lặp, ${invalidOtCount} đơn tăng ca không có thời gian chấm công hợp lệ).`,
+  approve_all_result: (successCount, failCount, duplicateCount, invalidOtCount) =>
+    `Đã hoàn tất duyệt hàng loạt: thành công ${successCount}, thất bại ${failCount}, bỏ qua ${duplicateCount} đơn trùng lặp và ${invalidOtCount} đơn tăng ca không có thời gian chấm công hợp lệ.`,
   btn_reject: "Từ chối",
   view_attach: "📄 Xem tệp",
   empty_leave: "Không có đơn chờ duyệt",

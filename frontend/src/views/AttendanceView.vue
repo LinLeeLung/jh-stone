@@ -35,17 +35,45 @@
 
     <!-- ── 員工打卡區 ─────────────────────────────────────── -->
     <div class="punch-row">
-      <!-- 今日請假 -->
-      <div class="leave-side-panel">
-        <div class="side-panel-title">今日請假</div>
-        <div v-if="!todayLeaveList.length" class="side-panel-empty">無</div>
-        <div
-          v-for="r in todayLeaveList"
-          :key="r.name + r.type"
-          class="side-panel-item"
-        >
-          <span class="side-name">{{ r.name }}</span>
-          <span class="side-type">{{ r.type }}</span>
+      <!-- 今日及本週請假 -->
+      <div class="side-col-left">
+        <div class="leave-side-panel">
+          <div class="side-panel-title">今日請假</div>
+          <div v-if="!todayLeaveList.length" class="side-panel-empty">無</div>
+          <div
+            v-for="r in todayLeaveList"
+            :key="r.name + r.type"
+            class="side-panel-item"
+          >
+            <span class="side-name">{{ r.name }}</span>
+            <span class="side-type">{{ r.type }}</span>
+          </div>
+        </div>
+        <div class="leave-side-panel week-leave-panel">
+          <div class="side-panel-title">本週請假</div>
+          <div v-if="leaveLoadError" class="side-panel-error">
+            {{ leaveLoadError }}
+          </div>
+          <div v-else-if="!weekLeaveList.length" class="side-panel-empty">
+            無
+          </div>
+          <div v-for="r in weekLeaveList" :key="r.id" class="week-leave-item">
+            <div class="week-leave-date">
+              {{ r.startDate }}（週{{ weekDay(r.startDate) }}）
+              <template v-if="r.endDate !== r.startDate">
+                ~ {{ r.endDate }}（週{{ weekDay(r.endDate) }}）
+              </template>
+            </div>
+            <div class="side-panel-item">
+              <span class="side-name">{{ r.name }}</span>
+              <span class="side-type"
+                >{{ r.type
+                }}<template v-if="leavePeriodLabel(r)"
+                  >({{ leavePeriodLabel(r) }})</template
+                ></span
+              >
+            </div>
+          </div>
         </div>
       </div>
 
@@ -719,6 +747,7 @@ import {
   userHasAnyRole,
 } from "../firebase";
 import { t, lang } from "../locale";
+import { getLeaveWeekRange, filterLeaveWeek } from "../utils/leaveWeek";
 import {
   collection,
   addDoc,
@@ -1107,7 +1136,7 @@ async function deleteCorrectionRequest(r) {
   }
 }
 
-// ── 今明日請假名單 ─────────────────────────────────
+// ── 請假名單 ─────────────────────────────────
 const notPunchedList = ref([]);
 
 async function fetchNotPunched() {
@@ -1149,6 +1178,8 @@ async function fetchNotPunched() {
 
 const todayLeaveList = ref([]);
 const tomorrowLeaveList = ref([]);
+const weekLeaveList = ref([]);
+const leaveLoadError = ref("");
 
 // 判斷請假時段：非全天請假一律標註時段；
 // 完全落在上午(08:00-12:00)或下午(13:00-17:00)標註「上午/下午」，
@@ -1172,20 +1203,23 @@ function leavePeriodLabel(r) {
 }
 
 async function fetchDayLeaves() {
+  leaveLoadError.value = "";
   try {
     const today = todayStr();
     const tmr = new Date();
     tmr.setDate(tmr.getDate() + 1);
     const tomorrow = tmr.toLocaleDateString("sv-SE");
+    const week = getLeaveWeekRange(new Date());
+    const latestDate = week.end > tomorrow ? week.end : tomorrow;
     const snap = await getDocs(
-      query(collection(db, "leaveRequests"), where("endDate", ">=", today)),
+      query(collection(db, "leaveRequests"), where("endDate", ">=", week.start)),
     );
     const rawRecs = snap.docs
-      .map((d) => ({ ...d.data() }))
+      .map((d) => ({ ...d.data(), id: d.id }))
       .filter(
         (r) =>
           (r.status === "approved1" || r.status === "approved2") &&
-          r.startDate <= tomorrow,
+          r.startDate <= latestDate,
       );
 
     let recs = rawRecs;
@@ -1224,8 +1258,10 @@ async function fetchDayLeaves() {
     tomorrowLeaveList.value = groupByName(
       recs.filter((r) => r.startDate <= tomorrow && r.endDate >= tomorrow),
     );
+    weekLeaveList.value = filterLeaveWeek(recs, week);
   } catch (e) {
     console.error("fetchDayLeaves:", e);
+    leaveLoadError.value = "讀取本週請假失敗";
   }
 }
 
@@ -2934,11 +2970,40 @@ h1 {
   white-space: nowrap;
   margin-left: 4px;
 }
+.side-col-left,
 .side-col-right {
   width: 145px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
+}
+.week-leave-panel {
+  margin-top: 10px;
+}
+.week-leave-item {
+  padding: 5px 0;
+  border-bottom: 1px solid #f0f0f0;
+}
+.week-leave-item:last-child {
+  border-bottom: none;
+}
+.week-leave-item .side-panel-item {
+  border-bottom: none;
+  gap: 4px;
+}
+.week-leave-item .side-type {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+.week-leave-date {
+  color: #666;
+  font-size: 0.72rem;
+  overflow-wrap: anywhere;
+}
+.side-panel-error {
+  color: #c0392b;
+  font-size: 0.8rem;
 }
 .not-punched-panel {
   border-color: #ffa726 !important;
@@ -3560,6 +3625,9 @@ tr.no-rec td {
   .punch-row {
     flex-direction: column;
   }
+  .side-col-left {
+    width: 100%;
+  }
   .leave-side-panel {
     width: 100%;
     min-height: unset;
@@ -3576,6 +3644,10 @@ tr.no-rec td {
     margin-right: 10px;
     border-bottom: none;
     padding: 0;
+  }
+  .week-leave-item .side-panel-item {
+    display: flex;
+    margin-right: 0;
   }
   .side-name::after {
     content: "\00a0";
