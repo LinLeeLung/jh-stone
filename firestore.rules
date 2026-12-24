@@ -46,6 +46,26 @@ service cloud.firestore {
       );
     }
 
+    function isPerformanceReviewer() {
+      return signedIn() && (
+        isAdminOrManager()
+        || (
+          'roles' in userDoc().data
+          && userDoc().data.roles is list
+          && userDoc().data.roles.hasAny(['admin', '管理者'])
+        )
+        || myStaffRole() == '主管'
+      );
+    }
+
+    function performanceReviewTargetInMyDepartment(uid) {
+      return uid is string
+        && exists(/databases/$(database)/documents/Users/$(uid))
+        && get(/databases/$(database)/documents/Users/$(uid)).data.dept == myDept()
+        && get(/databases/$(database)/documents/Users/$(uid)).data.role
+          in ['員工', '行動', '會計', '價格', '管理者', 'admin'];
+    }
+
     function isSameEmployeeUid(uid) {
       return signedIn()
         && uid != null
@@ -92,7 +112,16 @@ service cloud.firestore {
           && !('customerApproved' in request.resource.data)
           && !('companyId' in request.resource.data)
         ) || isAdmin();
-      allow read: if signedIn() && (request.auth.uid == userId || isAdminOrManager() || isStaff() || isMobileStaff());
+      allow read: if signedIn() && (
+        request.auth.uid == userId
+        || (
+          isPerformanceReviewer()
+          && resource.data.dept == myDept()
+        )
+        || isAdminOrManager()
+        || isStaff()
+        || isMobileStaff()
+      );
       allow update: if isAdminOrManager()
                     && (!('role' in request.resource.data) ||
                         request.resource.data.role in ['admin','管理者','員工','行動','客戶','遊客'])
@@ -129,7 +158,7 @@ service cloud.firestore {
     // System settings (e.g. NAS path): staff can read (needed for punchLocation geofencing); only admin/manager can write
     // Exception: orderCounter can be written by any staff (needed for issueOrder transaction)
     match /SystemSettings/{docId} {
-      allow read: if isStaff() || isMobileStaff();
+      allow read: if isStaff() || isMobileStaff() || isPerformanceReviewer();
       allow write: if isAdminOrManager();
     }
     match /SystemSettings/orderCounter {
@@ -172,7 +201,8 @@ service cloud.firestore {
 
     // Employee basic data: all staff can read (needed for order/install staff selectors); only admin/manager can write
     match /staff/{empNo} {
-      allow read: if isStaff();
+      allow read: if isStaff()
+        || (isPerformanceReviewer() && resource.data.dept == myDept());
       allow write: if isAdminOrManager();
     }
 
@@ -212,6 +242,7 @@ service cloud.firestore {
       // All staff can read so that 主管 and HR can load the pending queue;
       // 行動角色只能讀自己的請假單
       allow read: if isStaff()
+        || (isPerformanceReviewer() && resource.data.dept == myDept())
         || (isMobileStaff() && resource.data.uid == request.auth.uid);
       allow update: if isStaff()
         || (isMobileStaff() && resource.data.uid == request.auth.uid);
@@ -242,6 +273,35 @@ service cloud.firestore {
     match /leaveQuota/{uid} {
       allow read: if isStaff() || (isMobileStaff() && request.auth.uid == uid);
       allow write: if isAdminOrManager();
+    }
+
+    // Performance evaluations: reviewers are limited to their own department;
+    // employees can only read their own published evaluations.
+    match /employeeEvaluations/{evaluationId} {
+      allow read: if (
+          isPerformanceReviewer()
+          && resource.data.dept == myDept()
+        ) || (
+          signedIn()
+          && resource.data.employeeUid == request.auth.uid
+          && resource.data.status == 'published'
+        );
+      allow create: if isPerformanceReviewer()
+        && request.resource.data.managerUid == request.auth.uid
+        && request.resource.data.dept == myDept()
+        && performanceReviewTargetInMyDepartment(request.resource.data.employeeUid)
+        && request.resource.data.status in ['draft', 'published']
+        && request.resource.data.employeeUid is string
+        && request.resource.data.periodKey is string;
+      allow update: if isPerformanceReviewer()
+        && resource.data.dept == myDept()
+        && request.resource.data.dept == resource.data.dept
+        && request.resource.data.managerUid == request.auth.uid
+        && request.resource.data.employeeUid == resource.data.employeeUid
+        && performanceReviewTargetInMyDepartment(request.resource.data.employeeUid)
+        && request.resource.data.periodKey == resource.data.periodKey
+        && request.resource.data.status in ['draft', 'published'];
+      allow delete: if false;
     }
 
     // Payroll records: employee reads own; admin/manager reads all; write by admin only

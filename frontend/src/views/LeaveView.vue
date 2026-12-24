@@ -144,6 +144,15 @@
             :placeholder="t('leave_reason_ph')"
           ></textarea>
         </div>
+        <div class="field-row">
+          <label class="radio-label">
+            <input type="checkbox" v-model="lf.unexpected" />
+            突發／不可預期狀況
+          </label>
+          <small class="muted-text">
+            臨時請假仍會列入客觀統計，但會與一般請假分開呈現，不自動扣分。
+          </small>
+        </div>
         <div
           v-if="DOC_REQUIRED.includes(lf.type)"
           class="field-row doc-upload-row"
@@ -1262,6 +1271,7 @@ const lf = reactive({
   startTime: "",
   endTime: "",
   reason: "",
+  unexpected: false,
 });
 const submittingLeave = ref(false);
 const leaveMsg = ref("");
@@ -2276,6 +2286,7 @@ async function submitLeave() {
       rejectStage: null,
       rejectReason: null,
       docUrl: docUrl,
+      unexpected: lf.unexpected,
       createdAt: serverTimestamp(),
     });
     leaveMsg.value =
@@ -2294,6 +2305,7 @@ async function submitLeave() {
       startTime: "",
       endTime: "",
       reason: "",
+      unexpected: false,
     });
     clearDocFile();
   } catch (e) {

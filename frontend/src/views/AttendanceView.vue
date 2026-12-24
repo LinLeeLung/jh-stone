@@ -1,6 +1,7 @@
 <template>
   <section class="attendance-page">
     <h1>{{ t("attendance_title") }}</h1>
+    <QuarterlyEvaluationReminder />
 
     <!-- ── 待審提醒（主管 / HR / 管理者） ───────────────────── -->
     <router-link
@@ -748,6 +749,7 @@ import {
 } from "../firebase";
 import { t, lang } from "../locale";
 import { getLeaveWeekRange, filterLeaveWeek } from "../utils/leaveWeek";
+import QuarterlyEvaluationReminder from "../components/QuarterlyEvaluationReminder.vue";
 import {
   collection,
   addDoc,

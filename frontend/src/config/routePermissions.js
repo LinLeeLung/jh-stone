@@ -64,6 +64,12 @@ export const DEFAULT_ROUTE_PERMISSIONS = [
     roles: ["admin", "管理者"],
   },
   {
+    path: "/performance-reviews",
+    title: "員工考評",
+    group: "人事",
+    roles: ["員工", "行動", "會計", "價格", "admin", "管理者"],
+  },
+  {
     path: "/payroll/help",
     title: "薪資計算說明",
     group: "人事",
