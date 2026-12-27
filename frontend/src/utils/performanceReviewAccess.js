@@ -59,10 +59,26 @@ export function getReviewEmployees(staffRows, users, department, excludeUid = ""
       seenUids.add(user.id);
       return {
         ...user,
+        staffRole: staff.staffRole || user.staffRole || "",
         name: staff.name || user.name || "",
         displayName: user.displayName || staff.name || user.name || "",
         empNo: staff.empNo || user.empNo || "",
       };
     })
     .filter(Boolean);
+}
+
+export function getReviewerEmployees(staffRows, users, department, reviewerUid) {
+  return getReviewEmployees(staffRows, users, department, reviewerUid)
+    .filter((employee) => !canManagePerformanceReviews(employee));
+}
+
+export function getOwnQuarterReviews(reviews, reviewerUid, periodKey) {
+  return reviews.filter(
+    (review) => review.managerUid === reviewerUid && review.periodKey === periodKey,
+  );
+}
+
+export function getReviewDocumentId(periodKey, employeeUid, reviewerUid, existingReview) {
+  return existingReview?.id || `${periodKey}_${employeeUid}_${reviewerUid}`;
 }

@@ -13,12 +13,13 @@
     <div v-else-if="pageError" class="error-message">{{ pageError }}</div>
 
     <template v-else>
+      <ReviewSupervisorAssignments v-if="canAssignSupervisors" @saved="loadPage" />
       <section v-if="canReview" class="manager-section">
         <div class="section-heading">
           <div>
             <h2>主管考評</h2>
             <p class="muted-text">
-              部門：{{ departmentLabel(department) }}。請完成上一季在職員工的考評。
+              部門：{{ departmentLabel(department) }}。請完成您負責的上一季考評。
             </p>
           </div>
           <span class="completion-count">
@@ -30,7 +31,7 @@
         <div v-else class="review-layout">
           <div class="employee-list">
             <div v-if="!employees.length" class="empty-state">
-              此部門沒有可考評的員工帳號。
+              沒有您負責考評的在職員工帳號。
             </div>
             <button
               v-for="employee in employees"
@@ -76,12 +77,20 @@
             </div>
 
             <section class="objective-card">
-              <h4>客觀資料：未提前三個工作日提出的請假</h4>
+              <h4>客觀資料：請假與工作影響</h4>
               <p>
-                共 {{ selectedShortNotice.length }} 筆；突發或病假
+                未提前三個工作日提出 {{ selectedShortNotice.length }} 筆；其中突發或病假
                 {{ selectedEmergencyCount }} 筆。突發／病假獨立呈現，不自動扣分。
               </p>
-              <div v-if="selectedShortNotice.length" class="table-wrap">
+              <p>
+                所有請假共 {{ selectedPeriodLeaves.length }} 筆，主管判斷：
+                有影響 {{ selectedWorkImpact.affected }} 筆、
+                無影響 {{ selectedWorkImpact.unaffected }} 筆、
+                未判定 {{ selectedWorkImpact.unassessed }} 筆。
+                包含各審核狀態，未核准的判定不計入有影響或無影響。
+                僅供參考，不自動扣分。
+              </p>
+              <div v-if="selectedPeriodLeaves.length" class="table-wrap">
                 <table class="data-table">
                   <thead>
                     <tr>
@@ -91,21 +100,23 @@
                       <th>申請日</th>
                       <th>狀態</th>
                       <th>已提前工作日</th>
+                      <th>工作影響</th>
                     </tr>
                   </thead>
                   <tbody>
-                    <tr v-for="item in selectedShortNotice" :key="item.id">
+                    <tr v-for="item in selectedPeriodLeaves" :key="item.id">
                       <td>{{ item.startDate }}</td>
                       <td>{{ item.type }}</td>
                       <td>{{ item.unexpected || item.type === "病假" ? "突發／病假" : "一般" }}</td>
                       <td>{{ item.submittedDate }}</td>
                       <td>{{ leaveStatusLabel(item.status) }}</td>
-                      <td>{{ item.workdaysNotice }}</td>
+                      <td>{{ item.workdaysNotice ?? "無法判定" }}</td>
+                      <td>{{ workImpactLabel(item.workImpact) }}</td>
                     </tr>
                   </tbody>
                 </table>
               </div>
-              <p v-else class="muted-text">此期間沒有未達預告時間的請假紀錄。</p>
+              <p v-else class="muted-text">此期間沒有請假紀錄。</p>
             </section>
 
             <div class="criteria-list">
@@ -232,6 +243,13 @@
           <p><b>改善建議：</b>{{ review.improvementPlan || "—" }}</p>
           <details v-if="review.shortNoticeLeaveByType">
             <summary>查看客觀請假統計</summary>
+            <p v-if="review.leaveWorkImpact">
+              發布時全部請假 {{ review.leaveWorkImpactLeaveCount }} 筆；主管判斷：
+              有影響 {{ review.leaveWorkImpact.affected }} 筆、
+              無影響 {{ review.leaveWorkImpact.unaffected }} 筆、
+              未判定 {{ review.leaveWorkImpact.unassessed }} 筆。
+            </p>
+            <p v-else>發布時未記錄工作影響統計。</p>
             <p>
               {{
                 Object.entries(review.shortNoticeLeaveByType)
@@ -267,19 +285,25 @@ import {
 import {
   PERFORMANCE_REVIEW_CRITERIA,
   countWorkdaysBetween,
+  getApprovedWorkImpact,
   getPreviousQuarterPeriod,
+  summarizeWorkImpact,
 } from "../utils/performanceReview";
 import {
   canManagePerformanceReviews,
-  getReviewEmployees,
+  getOwnQuarterReviews,
+  getReviewDocumentId,
   normalizeReviewDepartment,
 } from "../utils/performanceReviewAccess";
+import { loadReviewAssignments } from "../utils/performanceReviewData";
+import ReviewSupervisorAssignments from "../components/ReviewSupervisorAssignments.vue";
 
 const period = getPreviousQuarterPeriod();
 const loading = ref(true);
 const pageError = ref("");
 const managerError = ref("");
 const canReview = ref(false);
+const canAssignSupervisors = ref(false);
 const department = ref("");
 const reviewerUid = ref("");
 const reviewerName = ref("");
@@ -316,13 +340,17 @@ const selectedEmployee = computed(
 const selectedShortNotice = computed(
   () => shortNoticeByEmployee.value[selectedEmployeeUid.value] || [],
 );
+const selectedPeriodLeaves = computed(
+  () => periodLeavesByEmployee.value[selectedEmployeeUid.value] || [],
+);
 const selectedEmergencyCount = computed(
   () =>
     selectedShortNotice.value.filter(
       (item) => item.unexpected || item.type === "病假",
     ).length,
 );
-const shortNoticeByEmployee = computed(() => {
+const selectedWorkImpact = computed(() => summarizeWorkImpact(selectedPeriodLeaves.value));
+const periodLeavesByEmployee = computed(() => {
   const records = {};
   for (const employee of employees.value) {
     records[employee.id] = leaveRequests.value
@@ -338,7 +366,6 @@ const shortNoticeByEmployee = computed(() => {
           request.startDate,
           holidaySettings.value,
         );
-        if (workdaysNotice === null || workdaysNotice >= 3) return null;
         const createdAt = request.createdAt?.toDate?.();
         return {
           id: request.id,
@@ -347,13 +374,21 @@ const shortNoticeByEmployee = computed(() => {
           submittedDate: createdAt ? formatDate(createdAt) : "—",
           status: request.status,
           unexpected: request.unexpected === true,
+          workImpact: getApprovedWorkImpact(request),
           workdaysNotice,
         };
-      })
-      .filter(Boolean);
+      });
   }
   return records;
 });
+const shortNoticeByEmployee = computed(() =>
+  Object.fromEntries(
+    Object.entries(periodLeavesByEmployee.value).map(([uid, records]) => [
+      uid,
+      records.filter((record) => record.workdaysNotice !== null && record.workdaysNotice < 3),
+    ]),
+  ),
+);
 const publishedCount = computed(
   () =>
     employees.value.filter(
@@ -366,6 +401,7 @@ onMounted(loadPage);
 async function loadPage() {
   loading.value = true;
   pageError.value = "";
+  managerError.value = "";
   try {
     await authReadyPromise;
     const authUser = auth.currentUser;
@@ -376,6 +412,7 @@ async function loadPage() {
     if (!userDoc) throw new Error("找不到使用者資料，請聯絡管理者。");
     reviewerName.value = userDoc.displayName || authUser.displayName || "";
     canReview.value = canManagePerformanceReviews(userDoc);
+    canAssignSupervisors.value = ["admin", "管理者"].includes(userDoc.role);
 
     const tasks = [loadMyReviews(authUser.uid)];
     if (canReview.value) {
@@ -415,56 +452,35 @@ async function loadManagerData(userDoc, uid) {
   }
 
   try {
-    const [
-      userSnapshot,
-      leaveSnapshot,
-      reviewSnapshot,
-      settings,
-      staffSnapshot,
-    ] = await Promise.all([
-      getDocs(
-        query(collection(db, "Users"), where("dept", "==", department.value)),
-      ),
+    const [{ employees: assignedEmployees, reviews }, leaveSnapshot, settings] = await Promise.all([
+      loadReviewAssignments(db, uid, department.value),
       getDocs(
         query(
           collection(db, "leaveRequests"),
           where("dept", "==", department.value),
         ),
       ),
-      getDocs(
-        query(
-          collection(db, "employeeEvaluations"),
-          where("dept", "==", department.value),
-        ),
-      ),
       getSystemSettings(),
-      getDocs(
-        query(collection(db, "staff"), where("dept", "==", department.value)),
-      ),
     ]);
 
-    employees.value = getReviewEmployees(
-      staffSnapshot.docs.map((staffDoc) => staffDoc.data()),
-      userSnapshot.docs.map((userDoc) => ({
-        id: userDoc.id,
-        ...userDoc.data(),
-      })),
-      department.value,
-      uid,
-    )
+    employees.value = assignedEmployees
       .sort((a, b) =>
         String(a.displayName || a.name || "").localeCompare(
           String(b.displayName || b.name || ""),
           "zh-Hant",
         ),
       );
-    leaveRequests.value = leaveSnapshot.docs
-      .map((item) => ({ id: item.id, ...item.data() }))
-      .filter(
-      (request) =>
-        normalizeReviewDepartment(request.dept) ===
-        normalizeReviewDepartment(department.value),
-      );
+    const crossDepartment = employees.value.filter(
+      (employee) => employee.dept !== department.value,
+    );
+    const assignedLeaveSnapshots = await Promise.all(crossDepartment.map((employee) =>
+      getDocs(query(collection(db, "leaveRequests"), where("uid", "==", employee.id))),
+    ));
+    const leaveMap = new Map(
+      [...leaveSnapshot.docs, ...assignedLeaveSnapshots.flatMap((snapshot) => snapshot.docs)]
+        .map((item) => [item.id, { id: item.id, ...item.data() }]),
+    );
+    leaveRequests.value = [...leaveMap.values()];
     holidaySettings.value = {
       publicHolidays: normalizeDateList(settings.publicHolidays),
       makeupWorkdays: normalizeDateList(settings.makeupWorkdays),
@@ -474,14 +490,12 @@ async function loadManagerData(userDoc, uid) {
     for (const key of Object.keys(reviewsByEmployee)) {
       delete reviewsByEmployee[key];
     }
-    reviewSnapshot.docs.forEach((item) => {
-      const review = item.data();
+    getOwnQuarterReviews(reviews, uid, period.key).forEach((review) => {
       if (
         review.periodKey === period.key &&
         employees.value.some((employee) => employee.id === review.employeeUid)
       ) {
         reviewsByEmployee[review.employeeUid] = {
-          id: item.id,
           ...review,
         };
       }
@@ -489,6 +503,8 @@ async function loadManagerData(userDoc, uid) {
 
     if (employees.value.length) {
       selectEmployee(employees.value[0]);
+    } else {
+      selectedEmployeeUid.value = "";
     }
   } catch (error) {
     console.error("載入部門考評資料失敗:", error);
@@ -542,6 +558,7 @@ async function saveReview(status) {
   saveError.value = false;
   const employee = selectedEmployee.value;
   const objectiveRecords = selectedShortNotice.value;
+  const allLeaveRecords = selectedPeriodLeaves.value;
   const byType = objectiveRecords.reduce((counts, item) => {
     counts[item.type] = (counts[item.type] || 0) + 1;
     return counts;
@@ -549,7 +566,9 @@ async function saveReview(status) {
   const emergencyCount = objectiveRecords.filter(
     (item) => item.unexpected || item.type === "病假",
   ).length;
-  const evaluationId = `${period.key}_${employee.id}`;
+  const evaluationId = getReviewDocumentId(
+    period.key, employee.id, reviewerUid.value, reviewsByEmployee[employee.id],
+  );
 
   try {
     await setDoc(
@@ -558,7 +577,7 @@ async function saveReview(status) {
         employeeUid: employee.id,
         employeeName: employee.displayName || employee.name || "",
         employeeEmpNo: employee.empNo || "",
-        dept: department.value,
+        dept: employee.dept,
         periodKey: period.key,
         periodLabel: period.label,
         periodStart: period.startDate,
@@ -571,6 +590,9 @@ async function saveReview(status) {
         shortNoticeLeaveCount: objectiveRecords.length,
         shortNoticeLeaveByType: byType,
         shortNoticeEmergencyCount: emergencyCount,
+        leaveWorkImpact: summarizeWorkImpact(allLeaveRecords),
+        leaveWorkImpactLeaveCount: allLeaveRecords.length,
+        leaveWorkImpactRecords: allLeaveRecords,
         shortNoticeLeaveRecords: objectiveRecords,
         status,
         publishedAt: status === "published" ? serverTimestamp() : null,
@@ -603,6 +625,8 @@ async function saveReview(status) {
           improvementPlan: reviewForm.improvementPlan.trim(),
           shortNoticeLeaveCount: objectiveRecords.length,
           shortNoticeLeaveByType: byType,
+          leaveWorkImpact: summarizeWorkImpact(allLeaveRecords),
+          leaveWorkImpactLeaveCount: allLeaveRecords.length,
           managerName: reviewerName.value,
           publishedAt: new Date(),
         });
@@ -626,6 +650,10 @@ function normalizeDateList(value) {
     )
     .map((date) => date.slice(0, 10))
     .filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date));
+}
+
+function workImpactLabel(value) {
+  return value === true ? "有影響" : value === false ? "無影響" : "未判定";
 }
 
 function formatDate(date) {

@@ -17,15 +17,15 @@
 
 <script setup>
 import { onMounted, ref } from "vue";
-import { collection, getDocs, query, where } from "firebase/firestore";
 import { auth, authReadyPromise, db, getUserByUid } from "../firebase";
 import {
   getPreviousQuarterPeriod,
 } from "../utils/performanceReview";
 import {
   canManagePerformanceReviews,
-  getReviewEmployees,
+  getOwnQuarterReviews,
 } from "../utils/performanceReviewAccess";
+import { loadReviewAssignments } from "../utils/performanceReviewData";
 
 const period = getPreviousQuarterPeriod();
 const pendingCount = ref(0);
@@ -47,36 +47,10 @@ async function loadReminder() {
       throw new Error("主管尚未設定部門");
     }
 
-    const [userSnapshot, staffSnapshot, reviewSnapshot] = await Promise.all([
-      getDocs(
-        query(collection(db, "Users"), where("dept", "==", department)),
-      ),
-      getDocs(
-        query(collection(db, "staff"), where("dept", "==", department)),
-      ),
-      getDocs(
-        query(
-          collection(db, "employeeEvaluations"),
-          where("dept", "==", department),
-        ),
-      ),
-    ]);
-    const employees = getReviewEmployees(
-      staffSnapshot.docs.map((staffDoc) => staffDoc.data()),
-      userSnapshot.docs.map((userDoc) => ({
-        id: userDoc.id,
-        ...userDoc.data(),
-      })),
-      department,
-      authUser.uid,
-    );
+    const { employees, reviews } = await loadReviewAssignments(db, authUser.uid, department);
     const publishedUids = new Set(
-      reviewSnapshot.docs
-        .map((reviewDoc) => reviewDoc.data())
-        .filter(
-          (review) =>
-            review.periodKey === period.key && review.status === "published",
-        )
+      getOwnQuarterReviews(reviews, authUser.uid, period.key)
+        .filter((review) => review.status === "published")
         .map((review) => review.employeeUid),
     );
 

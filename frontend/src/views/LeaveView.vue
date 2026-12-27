@@ -472,6 +472,11 @@
                   <span v-else class="doc-none">—</span>
                 </td>
                 <td class="action-cell">
+                  <label v-if="canJudgeWorkImpact(r)" class="impact-option">
+                    <input type="checkbox" v-model="pendingWorkImpact[r.id]" />
+                    影響工作
+                  </label>
+                  <span v-else class="muted-text">工作影響待主管判定</span>
                   <button class="btn-sm btn-ok" @click="approveLeave(r, 1)">
                     {{ t("btn_approve") }}
                   </button>
@@ -780,6 +785,7 @@
               <th>{{ t("col_date") }}</th>
               <th>{{ t("col_days") }}/{{ t("col_hours") }}</th>
               <th>{{ t("col_submitted_at") }}</th>
+              <th>工作影響</th>
               <th>{{ t("col_status") }}</th>
               <th>{{ t("col_supervisor") }}</th>
               <th>{{ t("col_supervisor_time") }}</th>
@@ -819,6 +825,17 @@
               </td>
               <td>{{ fmtTs(r.createdAt) }}</td>
               <td>
+                <span>{{ workImpactLabel(r.workImpact) }}</span>
+                <div v-if="canJudgeWorkImpact(r) && ['approved1', 'approved2'].includes(r.status)">
+                  <button class="btn-sm btn-aux" :disabled="savingWorkImpact[r.id]" @click="saveWorkImpact(r, true)">
+                    標記有影響
+                  </button>
+                  <button class="btn-sm btn-aux" :disabled="savingWorkImpact[r.id]" @click="saveWorkImpact(r, false)">
+                    標記無影響
+                  </button>
+                </div>
+              </td>
+              <td>
                 <span :class="['status-badge', statusClass(r.status)]">{{
                   statusLabel(r.status)
                 }}</span>
@@ -852,7 +869,7 @@
               </td>
             </tr>
             <tr v-if="!filteredApprovedLeave.length">
-              <td colspan="11" class="empty">
+              <td colspan="12" class="empty">
                 {{ loadingApproved ? t("loading") : t("empty_approved_leave") }}
               </td>
             </tr>
@@ -1221,6 +1238,11 @@ const myEmpNo = ref("");
 const myName = ref("");
 const myDept = ref("");
 const myStaffRole = ref(""); // 員工 / 主管 / HR
+const workImpactManager = ref(false);
+const workImpactSupervisor = ref(false);
+const workImpactDepartment = ref(null);
+const pendingWorkImpact = reactive({});
+const savingWorkImpact = reactive({});
 const deptMap = { 1: "辦公室", 2: "安裝", 3: "廠內", 4: "外勞" };
 const deptCodeMap = { 辦公室: "1", 安裝: "2", 廠內: "3", 外勞: "4" };
 
@@ -1239,6 +1261,35 @@ function sameDept(a, b) {
 
 function deptLabel(v) {
   return deptMap[String(v)] || v || "—";
+}
+
+function canJudgeWorkImpact(record) {
+  return workImpactManager.value ||
+    (workImpactSupervisor.value && workImpactDepartment.value != null &&
+      record.dept === workImpactDepartment.value);
+}
+
+function workImpactLabel(value) {
+  return value === true ? "有影響" : value === false ? "無影響" : "未判定";
+}
+
+async function saveWorkImpact(record, impact) {
+  if (!canJudgeWorkImpact(record) ||
+      !["approved1", "approved2"].includes(record.status)) return;
+  savingWorkImpact[record.id] = true;
+  try {
+    await updateDoc(doc(db, "leaveRequests", record.id), {
+      workImpact: impact,
+      workImpactBy: currentUser.value.uid,
+      workImpactAt: serverTimestamp(),
+    });
+    record.workImpact = impact;
+  } catch (error) {
+    console.error("儲存請假工作影響失敗:", error);
+    alert("儲存工作影響失敗：" + error.message);
+  } finally {
+    savingWorkImpact[record.id] = false;
+  }
 }
 const myQuota = ref(null);
 
@@ -1940,7 +1991,7 @@ async function loadMyApproved() {
       leaveDocs = lSnaps.flatMap((s) => s.docs);
       otDocs = oSnaps.flatMap((s) => s.docs);
     } else {
-      const [la, lb, oa, ob] = await Promise.all([
+      const [la, lb, oa, ob, departmentLeave] = await Promise.all([
         getDocs(
           query(
             collection(db, "leaveRequests"),
@@ -1965,8 +2016,18 @@ async function loadMyApproved() {
             where("reviewer2Uid", "==", uid),
           ),
         ),
+        workImpactSupervisor.value && workImpactDepartment.value != null &&
+        workImpactDepartment.value !== ""
+          ? getDocs(query(collection(db, "leaveRequests"), where("dept", "==", workImpactDepartment.value)))
+          : Promise.resolve(null),
       ]);
-      leaveDocs = [...la.docs, ...lb.docs];
+      leaveDocs = [
+        ...la.docs,
+        ...lb.docs,
+        ...(departmentLeave?.docs.filter((d) =>
+          ["approved1", "approved2"].includes(d.data().status),
+        ) || []),
+      ];
       otDocs = [...oa.docs, ...ob.docs];
     }
     const leaveMap = {};
@@ -2158,6 +2219,9 @@ onMounted(async () => {
 
   const userDoc = await getUserByUid(currentUser.value.uid);
   if (userDoc) {
+    workImpactManager.value = ["admin", "管理者"].includes(userDoc.role);
+    workImpactSupervisor.value = userDoc.staffRole === "主管";
+    workImpactDepartment.value = userDoc.dept;
     debugUserDocId.value = userDoc.id || "";
     userRole.value = getUserActiveRole(userDoc);
     myName.value = userDoc.displayName || currentUser.value.displayName || "";
@@ -2587,8 +2651,14 @@ async function approveLeave(r, stage, { refresh = true, notify = true } = {}) {
           reviewer2Name: reviewer,
           reviewedAt2: serverTimestamp(),
         };
+  if (stage === 1 && canJudgeWorkImpact(r)) {
+    upd.workImpact = pendingWorkImpact[r.id] === true;
+    upd.workImpactBy = currentUser.value.uid;
+    upd.workImpactAt = serverTimestamp();
+  }
   try {
     await updateDoc(doc(db, "leaveRequests", r.id), upd);
+    if (stage === 1) delete pendingWorkImpact[r.id];
     // Deduct quota on final approval
     if (stage === 2) await deductQuota(r.uid, r.type, r.days);
     if (refresh) loadPending();
@@ -3333,6 +3403,13 @@ h4 {
 }
 .action-cell {
   white-space: nowrap;
+}
+
+.impact-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 8px;
 }
 
 /* Status badges */

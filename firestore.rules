@@ -46,24 +46,52 @@ service cloud.firestore {
       );
     }
 
-    function isPerformanceReviewer() {
-      return signedIn() && (
-        isAdminOrManager()
-        || (
-          'roles' in userDoc().data
-          && userDoc().data.roles is list
-          && userDoc().data.roles.hasAny(['admin', '管理者'])
-        )
-        || myStaffRole() == '主管'
-      );
+    function isReviewManager(data) {
+      return data.get('role', '') in ['admin', '管理者']
+        || data.get('roles', []).hasAny(['admin', '管理者'])
+        || data.get('staffRole', '') == '主管';
     }
 
-    function performanceReviewTargetInMyDepartment(uid) {
+    function isPerformanceReviewer() {
+      return signedIn() && isReviewManager(userDoc().data);
+    }
+
+    function hasSupervisorStaffRecord(empNo) {
+      return empNo is string && empNo != ''
+        && exists(/databases/$(database)/documents/staff/$(empNo))
+        && get(/databases/$(database)/documents/staff/$(empNo)).data.get('staffRole', '') == '主管';
+    }
+
+    function isReviewTargetManager(data) {
+      return isReviewManager(data) || hasSupervisorStaffRecord(data.get('empNo', ''));
+    }
+
+    function assignmentMatches(uid, empNo) {
+      return empNo is string && empNo != ''
+        && exists(/databases/$(database)/documents/performanceReviewAssignments/$(empNo))
+        && get(/databases/$(database)/documents/performanceReviewAssignments/$(empNo)).data.employeeUid == uid
+        && get(/databases/$(database)/documents/performanceReviewAssignments/$(empNo)).data.managerUid == request.auth.uid;
+    }
+
+    function isAssignedSupervisor(uid) {
       return uid is string
         && exists(/databases/$(database)/documents/Users/$(uid))
-        && get(/databases/$(database)/documents/Users/$(uid)).data.dept == myDept()
+        && isReviewManager(get(/databases/$(database)/documents/Users/$(uid)).data)
+        && assignmentMatches(uid, get(/databases/$(database)/documents/Users/$(uid)).data.get('empNo', ''));
+    }
+
+    function canReviewEmployee(uid, dept) {
+      return isPerformanceReviewer()
+        && uid != request.auth.uid
+        && exists(/databases/$(database)/documents/Users/$(uid))
+        && get(/databases/$(database)/documents/Users/$(uid)).data.dept == dept
         && get(/databases/$(database)/documents/Users/$(uid)).data.role
-          in ['員工', '行動', '會計', '價格', '管理者', 'admin'];
+          in ['員工', '行動', '會計', '價格', '管理者', 'admin']
+        && (
+          (!isReviewTargetManager(get(/databases/$(database)/documents/Users/$(uid)).data)
+            && dept == myDept())
+          || isAssignedSupervisor(uid)
+        );
     }
 
     function isSameEmployeeUid(uid) {
@@ -111,6 +139,11 @@ service cloud.firestore {
           && (!('role' in request.resource.data) || request.resource.data.role == '遊客')
           && !('customerApproved' in request.resource.data)
           && !('companyId' in request.resource.data)
+          && request.resource.data.get('staffRole', '') == ''
+          && request.resource.data.get('empNo', '') == ''
+          && request.resource.data.get('roles', ['遊客']) == ['遊客']
+          && request.resource.data.get('departments', []) == []
+          && request.resource.data.get('dept', null) in [null, '']
         ) || isAdmin();
       allow read: if signedIn() && (
         request.auth.uid == userId
@@ -118,6 +151,7 @@ service cloud.firestore {
           isPerformanceReviewer()
           && resource.data.dept == myDept()
         )
+        || (isPerformanceReviewer() && isAssignedSupervisor(userId))
         || isAdminOrManager()
         || isStaff()
         || isMobileStaff()
@@ -132,6 +166,26 @@ service cloud.firestore {
                       && request.resource.data.role == resource.data.role
                       && request.resource.data.customerApproved == resource.data.customerApproved
                       && request.resource.data.companyId == resource.data.companyId
+                      && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['staffRole', 'empNo'])
+                      && (
+                        request.resource.data.get('roles', [resource.data.role])
+                          == resource.data.get('roles', [resource.data.role])
+                        || request.resource.data.get('roles', []).toSet()
+                          == resource.data.get('roles', []).toSet().union([resource.data.role].toSet())
+                      )
+                      && (
+                        request.resource.data.get('departments', []) == resource.data.get('departments', [])
+                        || (
+                          resource.data.get('dept', null) != null
+                          && resource.data.dept != ''
+                          && request.resource.data.get('departments', []).toSet()
+                            == resource.data.get('departments', []).toSet().union([resource.data.dept].toSet())
+                        )
+                      )
+                      && (
+                        request.resource.data.get('dept', null) == resource.data.get('dept', null)
+                        || request.resource.data.get('dept', null) in resource.data.get('departments', [])
+                      )
                     );
       allow delete: if signedIn() && (request.auth.uid == userId || isAdminOrManager());
     }
@@ -202,7 +256,11 @@ service cloud.firestore {
     // Employee basic data: all staff can read (needed for order/install staff selectors); only admin/manager can write
     match /staff/{empNo} {
       allow read: if isStaff()
-        || (isPerformanceReviewer() && resource.data.dept == myDept());
+        || (isPerformanceReviewer() && (
+          resource.data.dept == myDept()
+          || (exists(/databases/$(database)/documents/performanceReviewAssignments/$(empNo))
+            && get(/databases/$(database)/documents/performanceReviewAssignments/$(empNo)).data.managerUid == request.auth.uid)
+        ));
       allow write: if isAdminOrManager();
     }
 
@@ -238,14 +296,26 @@ service cloud.firestore {
     // Leave requests: staff submit own; admin/manager review all
     match /leaveRequests/{docId} {
       allow create: if (isStaff() || isMobileStaff())
-        && request.resource.data.uid == request.auth.uid;
+        && request.resource.data.uid == request.auth.uid
+        && !request.resource.data.keys().hasAny(['workImpact', 'workImpactBy', 'workImpactAt']);
       // All staff can read so that 主管 and HR can load the pending queue;
       // 行動角色只能讀自己的請假單
       allow read: if isStaff()
         || (isPerformanceReviewer() && resource.data.dept == myDept())
+        || (isPerformanceReviewer() && isAssignedSupervisor(resource.data.uid))
         || (isMobileStaff() && resource.data.uid == request.auth.uid);
-      allow update: if isStaff()
-        || (isMobileStaff() && resource.data.uid == request.auth.uid);
+      allow update: if (isStaff()
+          || (isMobileStaff() && resource.data.uid == request.auth.uid))
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys()
+            .hasAny(['workImpact', 'workImpactBy', 'workImpactAt'])
+          || (
+            (isAdminOrManager() || (myStaffRole() == '主管' && resource.data.dept == myDept()))
+            && request.resource.data.workImpact is bool
+            && request.resource.data.workImpactBy == request.auth.uid
+            && request.resource.data.workImpactAt == request.time
+          )
+        );
       // 本人可刪自己的待審紀錄；主管/HR 可刪已核准紀錄（例如清除重複申請）
       allow delete: if ((isStaff() || isMobileStaff())
           && resource.data.uid == request.auth.uid
@@ -275,12 +345,29 @@ service cloud.firestore {
       allow write: if isAdminOrManager();
     }
 
-    // Performance evaluations: reviewers are limited to their own department;
-    // employees can only read their own published evaluations.
+    match /performanceReviewAssignments/{empNo} {
+      allow read: if isAdminOrManager()
+        || (isPerformanceReviewer() && resource.data.managerUid == request.auth.uid);
+      allow create, update: if isAdminOrManager()
+        && request.resource.data.keys().hasOnly(['employeeUid', 'managerUid'])
+        && request.resource.data.employeeUid is string
+        && request.resource.data.managerUid is string
+        && request.resource.data.employeeUid != request.resource.data.managerUid
+        && exists(/databases/$(database)/documents/Users/$(request.resource.data.employeeUid))
+        && isReviewManager(get(/databases/$(database)/documents/Users/$(request.resource.data.employeeUid)).data)
+        && get(/databases/$(database)/documents/Users/$(request.resource.data.employeeUid)).data.get('empNo', '') == empNo
+        && exists(/databases/$(database)/documents/staff/$(empNo))
+        && get(/databases/$(database)/documents/staff/$(empNo)).data.get('status', '') != '離職'
+        && exists(/databases/$(database)/documents/Users/$(request.resource.data.managerUid))
+        && isReviewManager(get(/databases/$(database)/documents/Users/$(request.resource.data.managerUid)).data);
+      allow delete: if isAdminOrManager();
+    }
+
+    // Reviewers only see their own evaluations; employees see their published reviews.
     match /employeeEvaluations/{evaluationId} {
       allow read: if (
           isPerformanceReviewer()
-          && resource.data.dept == myDept()
+          && resource.data.managerUid == request.auth.uid
         ) || (
           signedIn()
           && resource.data.employeeUid == request.auth.uid
@@ -288,17 +375,16 @@ service cloud.firestore {
         );
       allow create: if isPerformanceReviewer()
         && request.resource.data.managerUid == request.auth.uid
-        && request.resource.data.dept == myDept()
-        && performanceReviewTargetInMyDepartment(request.resource.data.employeeUid)
+        && canReviewEmployee(request.resource.data.employeeUid, request.resource.data.dept)
         && request.resource.data.status in ['draft', 'published']
         && request.resource.data.employeeUid is string
         && request.resource.data.periodKey is string;
       allow update: if isPerformanceReviewer()
-        && resource.data.dept == myDept()
+        && resource.data.managerUid == request.auth.uid
         && request.resource.data.dept == resource.data.dept
         && request.resource.data.managerUid == request.auth.uid
         && request.resource.data.employeeUid == resource.data.employeeUid
-        && performanceReviewTargetInMyDepartment(request.resource.data.employeeUid)
+        && canReviewEmployee(request.resource.data.employeeUid, request.resource.data.dept)
         && request.resource.data.periodKey == resource.data.periodKey
         && request.resource.data.status in ['draft', 'published'];
       allow delete: if false;

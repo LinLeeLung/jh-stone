@@ -56,6 +56,25 @@ export function countWorkdaysBetween(
   return workdays;
 }
 
+export function getApprovedWorkImpact(record) {
+  return ["approved1", "approved2"].includes(record.status) &&
+    typeof record.workImpact === "boolean"
+    ? record.workImpact
+    : null;
+}
+
+export function summarizeWorkImpact(records) {
+  return records.reduce(
+    (counts, record) => {
+      if (record.workImpact === true) counts.affected += 1;
+      else if (record.workImpact === false) counts.unaffected += 1;
+      else counts.unassessed += 1;
+      return counts;
+    },
+    { affected: 0, unaffected: 0, unassessed: 0 },
+  );
+}
+
 function toLocalDateString(value) {
   if (!value) return "";
   if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
