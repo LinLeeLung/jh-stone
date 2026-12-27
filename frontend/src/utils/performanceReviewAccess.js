@@ -30,6 +30,10 @@ export function isPerformanceReviewEmployee(user = {}) {
   return EMPLOYEE_ROLES.has(user.role);
 }
 
+export function matchesReviewEmployeeNumber(value, employeeNumber) {
+  return value !== undefined && value !== null && String(value) === employeeNumber;
+}
+
 export function getReviewEmployees(staffRows, users, department, excludeUid = "") {
   const byEmpNo = new Map();
   const byEmail = new Map();

@@ -12,6 +12,7 @@ import {
   getReviewerEmployees,
   getOwnQuarterReviews,
   getReviewDocumentId,
+  matchesReviewEmployeeNumber,
   isPerformanceReviewEmployee,
   normalizeReviewDepartment,
 } from "./performanceReviewAccess.js";
@@ -131,4 +132,11 @@ test("separates reviews by reviewer while preserving an author's legacy review i
   assert.deepEqual(getOwnQuarterReviews(reviews, "a", "2026-Q3").map((x) => x.id), ["legacy"]);
   assert.equal(getReviewDocumentId("2026-Q3", "e", "a", reviews[0]), "legacy");
   assert.equal(getReviewDocumentId("2026-Q3", "e", "b"), "2026-Q3_e_b");
+});
+
+test("matches stored numeric and string employee numbers to assignment ids", () => {
+  assert.equal(matchesReviewEmployeeNumber(21, "21"), true);
+  assert.equal(matchesReviewEmployeeNumber("21", "21"), true);
+  assert.equal(matchesReviewEmployeeNumber(null, "21"), false);
+  assert.equal(matchesReviewEmployeeNumber(22, "21"), false);
 });

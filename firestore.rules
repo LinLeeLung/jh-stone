@@ -48,7 +48,8 @@ service cloud.firestore {
 
     function isReviewManager(data) {
       return data.get('role', '') in ['admin', '管理者']
-        || data.get('roles', []).hasAny(['admin', '管理者'])
+        || (data.get('roles', []) is list
+          && data.get('roles', []).hasAny(['admin', '管理者']))
         || data.get('staffRole', '') == '主管';
     }
 
@@ -56,8 +57,14 @@ service cloud.firestore {
       return signedIn() && isReviewManager(userDoc().data);
     }
 
-    function hasSupervisorStaffRecord(empNo) {
-      return empNo is string && empNo != ''
+    function reviewEmployeeNumber(value) {
+      return value is string ? value
+        : value is number && value == int(value) ? string(int(value)) : '';
+    }
+
+    function hasSupervisorStaffRecord(value) {
+      let empNo = reviewEmployeeNumber(value);
+      return empNo != ''
         && exists(/databases/$(database)/documents/staff/$(empNo))
         && get(/databases/$(database)/documents/staff/$(empNo)).data.get('staffRole', '') == '主管';
     }
@@ -66,8 +73,9 @@ service cloud.firestore {
       return isReviewManager(data) || hasSupervisorStaffRecord(data.get('empNo', ''));
     }
 
-    function assignmentMatches(uid, empNo) {
-      return empNo is string && empNo != ''
+    function assignmentMatches(uid, value) {
+      let empNo = reviewEmployeeNumber(value);
+      return empNo != ''
         && exists(/databases/$(database)/documents/performanceReviewAssignments/$(empNo))
         && get(/databases/$(database)/documents/performanceReviewAssignments/$(empNo)).data.employeeUid == uid
         && get(/databases/$(database)/documents/performanceReviewAssignments/$(empNo)).data.managerUid == request.auth.uid;
@@ -355,7 +363,7 @@ service cloud.firestore {
         && request.resource.data.employeeUid != request.resource.data.managerUid
         && exists(/databases/$(database)/documents/Users/$(request.resource.data.employeeUid))
         && isReviewManager(get(/databases/$(database)/documents/Users/$(request.resource.data.employeeUid)).data)
-        && get(/databases/$(database)/documents/Users/$(request.resource.data.employeeUid)).data.get('empNo', '') == empNo
+        && reviewEmployeeNumber(get(/databases/$(database)/documents/Users/$(request.resource.data.employeeUid)).data.get('empNo', '')) == empNo
         && exists(/databases/$(database)/documents/staff/$(empNo))
         && get(/databases/$(database)/documents/staff/$(empNo)).data.get('status', '') != '離職'
         && exists(/databases/$(database)/documents/Users/$(request.resource.data.managerUid))

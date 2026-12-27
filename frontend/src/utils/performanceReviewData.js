@@ -1,5 +1,10 @@
 import { collection, doc, getDoc, getDocs, query, where } from "firebase/firestore";
-import { canManagePerformanceReviews, getReviewerEmployees, getReviewEmployees } from "./performanceReviewAccess";
+import {
+  canManagePerformanceReviews,
+  getReviewerEmployees,
+  getReviewEmployees,
+  matchesReviewEmployeeNumber,
+} from "./performanceReviewAccess";
 
 export async function loadReviewAssignments(db, reviewerUid, department) {
   const [userSnapshot, staffSnapshot, assignmentSnapshot, reviewSnapshot] = await Promise.all([
@@ -23,7 +28,7 @@ export async function loadReviewAssignments(db, reviewerUid, department) {
     }
     const userData = { id: user.id, ...user.data() };
     const staffData = staffDoc.data();
-    if (userData.empNo !== assignment.id ||
+    if (!matchesReviewEmployeeNumber(userData.empNo, assignment.id) ||
         String(userData.dept) !== String(staffData.dept) ||
         !canManagePerformanceReviews(userData) ||
         (userData.staffRole === "主管" && staffData.staffRole !== "主管")) {
