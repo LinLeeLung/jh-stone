@@ -11582,6 +11582,9 @@ async function runPayrollCalculation(yyyyMM) {
 
     // Leave deduction
     let leaveDeduction = 0;
+    let firstPaymentLeaveDeduction = 0;
+    const firstPaymentHourlyRate =
+      Math.max(0, Number(s.laborInsuranceSalary) || 0) / 240;
     const leaveDetail = [];
     for (const lv of leaveRecords) {
       const unit = lv.unit || "天";
@@ -11597,6 +11600,7 @@ async function runPayrollCalculation(yyyyMM) {
       const leaveDays = unit === "小時" ? null : Math.round((hrs / 8) * 100) / 100;
       if (hrs <= 0) continue;
       let deduction = 0;
+      let firstDeduction = 0;
       if (salType !== "時薪") {
         if (
           lv.type === "年假（特休）" ||
@@ -11610,11 +11614,14 @@ async function runPayrollCalculation(yyyyMM) {
           deduction = 0; // 帶薪假，不扣薪
         } else if (lv.type === "病假" || lv.type === "生理假") {
           deduction = Math.round(baseHourlyRate * hrs * 0.5); // 半薪
+          firstDeduction = Math.round(firstPaymentHourlyRate * hrs * 0.5);
         } else {
           deduction = Math.round(baseHourlyRate * hrs); // 全扣（事假、無薪假等）
+          firstDeduction = Math.round(firstPaymentHourlyRate * hrs);
         }
       }
       leaveDeduction += deduction;
+      firstPaymentLeaveDeduction += firstDeduction;
       leaveDetail.push({
         type: lv.type,
         unit,
@@ -11649,6 +11656,8 @@ async function runPayrollCalculation(yyyyMM) {
       const hrs = 8;
       const deduction = salType === "時薪" ? 0 : Math.round(baseHourlyRate * hrs);
       leaveDeduction += deduction;
+      firstPaymentLeaveDeduction +=
+        salType === "時薪" ? 0 : Math.round(firstPaymentHourlyRate * hrs);
       leaveCoveredDates.add(dateStr);
       leaveDetail.push({
         type: "無薪假(颱風)",
@@ -11934,7 +11943,7 @@ async function runPayrollCalculation(yyyyMM) {
       0,
       laborInsuranceSalaryBase +
         otPayOfficial -
-        leaveDeduction -
+        firstPaymentLeaveDeduction -
         lateEarlyDeduction -
         absentDeduction -
         laborInsurance -
@@ -12020,6 +12029,7 @@ async function runPayrollCalculation(yyyyMM) {
         mealDetail,
         leaveDetail,
         leaveDeduction,
+        firstPaymentLeaveDeduction,
         attendanceDays,
         attendanceHours,
         partialMonthNoWorkDays,
