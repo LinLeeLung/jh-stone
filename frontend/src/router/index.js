@@ -8,6 +8,7 @@ import StaffView from "../views/StaffView.vue";
 import AttendanceView from "../views/AttendanceView.vue";
 import LeaveView from "../views/LeaveView.vue";
 import PayrollView from "../views/PayrollView.vue";
+import PerformanceReviewView from "../views/PerformanceReviewView.vue";
 import PayrollHelpView from "../views/PayrollHelpView.vue";
 import DrawingLayout from "../views/drawing/DrawingLayout.vue";
 import StraightDrawingView from "../views/drawing/StraightDrawingView.vue";
@@ -154,6 +155,15 @@ const router = createRouter({
       name: "leave",
       component: LeaveView,
       meta: { roles: ["員工", "admin", "管理者"], title: "請假/加班" },
+    },
+    {
+      path: "/performance-reviews",
+      name: "performance-reviews",
+      component: PerformanceReviewView,
+      meta: {
+        roles: ["員工", "行動", "會計", "價格", "admin", "管理者"],
+        title: "員工考評",
+      },
     },
     {
       path: "/payroll",

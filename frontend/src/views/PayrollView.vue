@@ -1055,6 +1055,7 @@ import {
   deleteDoc,
 } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
+import { calculateFirstPaymentLeaveDetails } from "../utils/firstPaymentLeave";
 
 // ── State ──────────────────────────────────────────────────────────────────
 const currentUser = ref(null);
@@ -1712,7 +1713,7 @@ function calcFirstPaymentBeforeAdvance(r) {
     0,
     calcLaborInsuranceSalaryBase(r) +
       calcOfficialOvertimePay(r) -
-      calcLeaveDeduction(r) -
+      calcFirstPaymentLeaveDeduction(r) -
       calcLateEarlyDeduction(r) -
       calcAbsentDeduction(r) -
       (Number(r.laborInsurance) || 0) -
@@ -3498,6 +3499,7 @@ function getEffectiveLeaveDetail(record = {}) {
         halfDay: source.halfDay ?? lv.halfDay,
         days: leaveDays,
         hours: isHourLeave ? hours : lv.hours,
+        firstPaymentHours: hours,
         deduction,
       };
     })
@@ -3520,6 +3522,33 @@ function calcLeaveDeduction(record = {}) {
     (sum, lv) => sum + (Number(lv?.deduction) || 0),
     0,
   );
+}
+
+function getFirstPaymentLeaveDetail(record = {}) {
+  return calculateFirstPaymentLeaveDetails(
+    getEffectiveLeaveDetail(record),
+    calcLaborInsuranceSalaryBase(record) / 240,
+    calcHourlyRate(record),
+    String(record.salaryType || "月薪"),
+  );
+}
+
+function calcFirstPaymentLeaveDeduction(record = {}) {
+  const details = getFirstPaymentLeaveDetail(record);
+  if (details.length) {
+    return details.reduce((sum, lv) => sum + lv.deduction, 0);
+  }
+  if (record.firstPaymentLeaveDeduction != null) {
+    return Number(record.firstPaymentLeaveDeduction) || 0;
+  }
+  const originalRate = calcHourlyRate(record);
+  return originalRate > 0
+    ? Math.round(
+        (Number(record.leaveDeduction) || 0) *
+          (calcLaborInsuranceSalaryBase(record) / 240) /
+          originalRate,
+      )
+    : Number(record.leaveDeduction) || 0;
 }
 
 function formatLeaveSummary(lv = {}) {
@@ -4160,7 +4189,7 @@ function buildSlipPrintData(r, mode, options = {}) {
           `<tr class="sub"><th>${ot.date}（${h1(ot.hours)}h）</th><td class="ot">+${n(ot.pay)}</td></tr>`,
       )
       .join("");
-    const leaveRows = getEffectiveLeaveDetail(r)
+    const leaveRows = getFirstPaymentLeaveDetail(r)
       .map((lv) => {
         return `<tr class="sub"><th>${formatLeaveSummary(lv)}</th><td class="deduct">−${n(lv.deduction)}</td></tr>`;
       })
@@ -4184,7 +4213,7 @@ function buildSlipPrintData(r, mode, options = {}) {
       ${salaryType === "時薪" ? `<tr><th>時薪底薪（${hourlyFormulaText}）</th><td>${n(displayBaseSalary(r))}</td></tr>` : ""}
       <tr class="sep"><th>投保薪資</th><td>${n(base)}</td></tr>
       ${officialOvertimePay > 0 ? `<tr><th>加班費（申報，${h1(officialOvertimeHours)}h）</th><td class="ot">+${n(officialOvertimePay)}</td></tr>${otOffRows}` : ""}
-      ${leaveRows ? `<tr><th>請假扣薪合計</th><td class="deduct">−${n(calcLeaveDeduction(r))}</td></tr>${leaveRows}` : ""}
+      ${leaveRows || calcFirstPaymentLeaveDeduction(r) > 0 ? `<tr><th>請假扣薪合計</th><td class="deduct">−${n(calcFirstPaymentLeaveDeduction(r))}</td></tr>${leaveRows}` : ""}
       ${calcLateEarlyDeduction(r) > 0 ? `<tr><th>遲到/早退扣薪</th><td class="deduct">−${n(calcLateEarlyDeduction(r))}</td></tr>${lateRows}` : ""}
       ${calcAbsentDeduction(r) > 0 ? `<tr><th>曠職扣薪（${calcAbsentDays(r)}天）</th><td class="deduct">−${n(calcAbsentDeduction(r))}</td></tr>` : ""}
       ${deductRow("勞保費", r.laborInsurance)}

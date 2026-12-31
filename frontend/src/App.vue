@@ -113,6 +113,18 @@
           >{{ t("nav_leave") }}</RouterLink
         >
         <RouterLink
+          v-if="navAccess.performanceReviews"
+          :class="[
+            'nav-link',
+            {
+              'nav-link-group-active': isNavItemActive('/performance-reviews'),
+            },
+          ]"
+          to="/performance-reviews"
+          @click="closeNav"
+          >員工考評</RouterLink
+        >
+        <RouterLink
           v-if="navAccess.payroll"
           :class="[
             'nav-link',
@@ -347,6 +359,7 @@ const navAccess = computed(() => ({
   settings: hasPerspectiveAccess("/settings"),
   attendance: hasPerspectiveAccess("/attendance"),
   leave: hasPerspectiveAccess("/leave"),
+  performanceReviews: hasPerspectiveAccess("/performance-reviews"),
   payroll: hasPerspectiveAccess("/payroll"),
   staff: hasPerspectiveAccess("/staff"),
   employee: hasPerspectiveAccess("/employee"),
