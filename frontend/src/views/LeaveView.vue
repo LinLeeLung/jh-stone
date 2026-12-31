@@ -1433,8 +1433,12 @@ function getAttendanceWorkSegments(att) {
     }))
     .filter((seg) => seg.start && seg.end)
     .sort((a, b) => (hmToMinutes(a.start) ?? 0) - (hmToMinutes(b.start) ?? 0));
-  if (normalized.length) return normalized;
-  const fallbackStart = toHm(att?.punchIn);
+  const actualPunchIn = toHm(att?.actualPunchIn);
+  if (normalized.length) {
+    if (actualPunchIn) normalized[0].start = actualPunchIn;
+    return normalized;
+  }
+  const fallbackStart = actualPunchIn || toHm(att?.punchIn);
   const fallbackEnd = toHm(att?.punchOut);
   if (fallbackStart && fallbackEnd) {
     return [{ start: fallbackStart, end: fallbackEnd }];

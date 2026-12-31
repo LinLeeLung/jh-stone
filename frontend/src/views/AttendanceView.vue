@@ -1500,6 +1500,7 @@ function getActorName() {
 function buildAuditSnapshot(record) {
   return {
     punchIn: record?.punchIn || null,
+    actualPunchIn: record?.actualPunchIn || null,
     punchOut: record?.punchOut || null,
     currentState: record?.currentState || null,
     workSegments: cloneSegments(record, "workSegments"),
@@ -1861,6 +1862,7 @@ async function approveCorrectionRequest(req) {
       name: req.name || req.email || req.uid,
       email: req.email || "",
       date: req.date,
+      actualPunchIn: toHMS(req.punchIn),
       ...derived,
     };
 
@@ -1870,6 +1872,7 @@ async function approveCorrectionRequest(req) {
       email: req.email || "",
       date: req.date,
       punchIn: derived.punchIn,
+      actualPunchIn: toHMS(req.punchIn),
       punchOut: derived.punchOut,
       currentState: derived.currentState,
       workSegments: derived.workSegments,
@@ -2150,7 +2153,8 @@ async function punchIn() {
     punchLocationCfg = freshSettings.punchLocation || punchLocationCfg;
     const geo = await checkGeofence();
     const id = `${todayStr()}_${currentUser.uid}`;
-    const tStr = clampEarliestPunchIn(timeStr());
+    const actualPunchIn = timeStr();
+    const tStr = clampEarliestPunchIn(actualPunchIn);
     const data = {
       uid: currentUser.uid,
       name:
@@ -2158,11 +2162,12 @@ async function punchIn() {
       email: currentUser.email,
       date: todayStr(),
       punchIn: tStr,
+      actualPunchIn,
       punchOut: null,
       currentState: "working",
       workSegments: [{ start: tStr, end: null }],
       leaveSegments: [],
-      events: appendEvent(null, "punchIn", tStr, geo),
+      events: appendEvent(null, "punchIn", actualPunchIn, geo),
       auditTrail: [],
       ...createGeoPayload(geo),
     };
@@ -2498,12 +2503,23 @@ async function saveEdit() {
       normalizedWork,
       normalizedLeave,
     );
+    const submittedFirstStart = normalizeSegments(m.workSegments)[0]?.start;
+    const existingDisplayStart = getWorkSegments(m.sourceRecord)[0]?.start;
+    const actualPunchIn =
+      submittedFirstStart &&
+      existingDisplayStart &&
+      submittedFirstStart.slice(0, 5) === existingDisplayStart.slice(0, 5) &&
+      m.sourceRecord.actualPunchIn
+        ? m.sourceRecord.actualPunchIn
+        : submittedFirstStart || null;
     const nextRecord = {
       ...m.sourceRecord,
       ...derived,
+      actualPunchIn,
     };
     const upd = {
       punchIn: derived.punchIn,
+      actualPunchIn,
       punchOut: derived.punchOut,
       workSegments: derived.workSegments,
       leaveSegments: derived.leaveSegments,
@@ -2568,6 +2584,7 @@ async function saveNewRecord() {
       email: employee?.email || "",
       date: m.date,
       punchIn: toHMS(m.punchIn),
+      actualPunchIn: toHMS(m.punchIn),
       punchOut: toHMS(m.punchOut) ?? null,
       workSegments: buildManualWorkSegments(m.punchIn, m.punchOut),
       leaveSegments: [],
@@ -2578,6 +2595,7 @@ async function saveNewRecord() {
         "manualCreate",
         {
           punchIn: toHMS(m.punchIn),
+          actualPunchIn: toHMS(m.punchIn),
           punchOut: toHMS(m.punchOut) ?? null,
           currentState: m.punchOut ? "done" : "working",
           workSegments: buildManualWorkSegments(m.punchIn, m.punchOut),

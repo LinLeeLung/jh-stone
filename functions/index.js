@@ -10967,7 +10967,10 @@ async function runPayrollCalculation(yyyyMM) {
       ? "07:45:00"
       : normalized;
   }
-  function getWorkSegmentsFromAttendance(att) {
+  function getWorkSegmentsFromAttendance(
+    att,
+    { clampEarliestPunch = true } = {},
+  ) {
     const rawSegments = Array.isArray(att.workSegments) ? att.workSegments : [];
     const normalized = rawSegments
       .map((seg) => ({
@@ -10976,14 +10979,20 @@ async function runPayrollCalculation(yyyyMM) {
       }))
       .filter((seg) => seg.start)
       .sort((a, b) => timeStrToMins(a.start) - timeStrToMins(b.start));
-    if (normalized.length) {
+    const actualPunchIn = normalizeTimeStr(att.actualPunchIn);
+    if (!clampEarliestPunch && normalized.length && actualPunchIn) {
+      normalized[0].start = actualPunchIn;
+    }
+    if (clampEarliestPunch && normalized.length) {
       normalized[0].start = clampEarliestPunchIn(normalized[0].start);
     }
     if (normalized.some((seg) => seg.start && seg.end)) return normalized;
     if (att.punchIn) {
       return [
         {
-          start: clampEarliestPunchIn(att.punchIn),
+          start: clampEarliestPunch
+            ? clampEarliestPunchIn(att.punchIn)
+            : actualPunchIn || normalizeTimeStr(att.punchIn),
           end: normalizeTimeStr(att.punchOut),
         },
       ];
@@ -11057,9 +11066,9 @@ async function runPayrollCalculation(yyyyMM) {
     const att = attendanceByDate.get(otDate);
     if (!att) return 0;
 
-    const workSegments = getWorkSegmentsFromAttendance(att).filter(
-      (seg) => seg.start && seg.end,
-    );
+    const workSegments = getWorkSegmentsFromAttendance(att, {
+      clampEarliestPunch: false,
+    }).filter((seg) => seg.start && seg.end);
     const calcOverlapMins = (segments = []) => {
       let overlapMins = 0;
       for (const seg of segments) {
@@ -11075,9 +11084,8 @@ async function runPayrollCalculation(yyyyMM) {
 
     const overlapBySegments = calcOverlapMins(workSegments);
 
-    // Fallback: some records may have stale/trimmed workSegments,
-    // but punchIn/punchOut still represents the real work window.
-    const punchStart = clampEarliestPunchIn(att.punchIn);
+    // Fallback: some records may have stale/trimmed workSegments.
+    const punchStart = normalizeTimeStr(att.actualPunchIn || att.punchIn);
     const punchEnd = normalizeTimeStr(att.punchOut);
     let overlapByPunchWindow = 0;
     if (punchStart && punchEnd) {
