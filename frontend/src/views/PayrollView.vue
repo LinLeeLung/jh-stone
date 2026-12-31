@@ -892,8 +892,26 @@
             {{ c.label }}<span v-if="c.required" class="req-tag">（必選）</span>
           </label>
         </fieldset>
+        <p v-if="annualColumns.annualLeaveUsed" class="annual-hint">
+          已休特休以核准的請假單計算，統計至今天（含），8 小時為 1 天；跨月按工作日分攤。
+        </p>
+        <p v-if="annualColumns.annualLeaveBalance" class="annual-hint">
+          未休特休與所選年度無關，優先使用員工資料電子郵件對應帳號的配額；若主要帳號沒有配額，暫用最近有配額帳號的餘額，僅供參考。個人報表顯示於合計列，不逐月加總。— 表示沒有可用的餘額資料。
+        </p>
 
         <div v-if="annualResult" class="annual-result">
+          <div v-if="annualResult.unmatchedLeaves.length" class="annual-leave-warning" role="alert">
+            有 {{ annualResult.unmatchedLeaves.length }} 筆特休單無法對應員工，未計入報表；請檢查請假單與員工資料的工號或電子郵件。
+            <div v-for="leave in annualResult.unmatchedLeaves" :key="leave.id">
+              {{ leave.name || "姓名未填" }}｜{{ leave.date || "日期未填" }}｜{{ leave.duration }}｜請假單編號：{{ leave.id }}
+            </div>
+          </div>
+          <div v-if="annualResult.quotaIssues.length" class="annual-leave-warning" role="alert">
+            有 {{ annualResult.quotaIssues.length }} 筆特休配額需要確認：
+            <div v-for="issue in annualResult.quotaIssues" :key="issue.id">
+              {{ issue.name || "姓名未填" }}{{ issue.empNo ? `（${issue.empNo}）` : "" }}｜{{ issue.reason }}｜配額編號：{{ issue.id }}
+            </div>
+          </div>
           <p class="annual-summary">
             {{ annualResult.periodLabel }} —
             <template v-if="annualResult.mode === 'single'">
@@ -946,7 +964,7 @@
                       :key="`as-${row.month}-${c.key}`"
                       class="num"
                     >
-                      {{ (row.values[c.key] || 0).toLocaleString() }}
+                      {{ formatAnnualValue(row.values[c.key]) }}
                     </td>
                   </tr>
                 </template>
@@ -960,7 +978,7 @@
                       :key="`aa-${row.empNo}-${c.key}`"
                       class="num"
                     >
-                      {{ (row.values[c.key] || 0).toLocaleString() }}
+                      {{ formatAnnualValue(row.values[c.key]) }}
                     </td>
                     <td class="num">{{ row.monthCount }}</td>
                   </tr>
@@ -974,7 +992,7 @@
                     :key="`ts-${c.key}`"
                     class="num"
                   >
-                    {{ (annualResult.totals[c.key] || 0).toLocaleString() }}
+                    {{ formatAnnualValue(annualResult.totals[c.key]) }}
                   </td>
                 </tr>
                 <tr v-else class="annual-total">
@@ -984,7 +1002,7 @@
                     :key="`ta-${c.key}`"
                     class="num"
                   >
-                    {{ (annualResult.totals[c.key] || 0).toLocaleString() }}
+                    {{ formatAnnualValue(annualResult.totals[c.key]) }}
                   </td>
                   <td></td>
                 </tr>
@@ -1056,6 +1074,13 @@ import {
 } from "firebase/firestore";
 import { httpsCallable } from "firebase/functions";
 import { calculateFirstPaymentLeaveDetails } from "../utils/firstPaymentLeave";
+import {
+  annualLeaveByMonth,
+  buildAnnualLeaveBalances,
+  createLeaveEmployeeResolver,
+  roundLeaveDays,
+  sumAnnualLeaveBalances,
+} from "../utils/annualLeaveReport";
 
 // ── State ──────────────────────────────────────────────────────────────────
 const currentUser = ref(null);
@@ -2132,6 +2157,8 @@ const annualColumnDefs = [
   { key: "loanPrincipal", label: "借款本金" },
   { key: "loanInterest", label: "借款利息" },
   { key: "leaveDeduction", label: "請假扣薪" },
+  { key: "annualLeaveUsed", label: "已休特休（天）" },
+  { key: "annualLeaveBalance", label: "未休特休（目前，天）" },
   { key: "absentDeduction", label: "曠職扣薪" },
   { key: "lateEarlyDeduction", label: "遲到/早退扣薪" },
   { key: "grossPay", label: "實領合計" },
@@ -2168,6 +2195,10 @@ function openAnnualReport() {
 }
 function closeAnnualReport() {
   showAnnualReport.value = false;
+}
+
+function formatAnnualValue(value) {
+  return value == null ? "—" : value.toLocaleString();
 }
 
 function getAnnualFieldValue(r, key) {
@@ -2231,6 +2262,95 @@ async function loadAnnualReport() {
     );
     const raw = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 
+    const leaveByEmp = new Map();
+    const unmatchedLeaves = [];
+    let quotaByEmp = new Map();
+    let quotaIssues = [];
+    const includeUsed = selectedCols.some((c) => c.key === "annualLeaveUsed");
+    const includeBalance = selectedCols.some((c) => c.key === "annualLeaveBalance");
+    let resolveEmployee;
+    let users = [];
+    let quotaDocs = [];
+    let leaveDocs = [];
+    let settings;
+    if (includeUsed || includeBalance) {
+      const [usersSnap, quotaSnap, leaveSnap, calendarSettings] = await Promise.all([
+        getDocs(collection(db, "Users")),
+        getDocs(collection(db, "leaveQuota")),
+        includeUsed
+          ? getDocs(query(collection(db, "leaveRequests"), where("status", "==", "approved2")))
+          : Promise.resolve(null),
+        includeUsed ? getSystemSettings() : Promise.resolve(null),
+      ]);
+      users = usersSnap.docs.map((d) => ({ ...d.data(), uid: d.id }));
+      quotaDocs = quotaSnap.docs.map((d) => ({ ...d.data(), id: d.id, uid: d.id }));
+      leaveDocs = (leaveSnap?.docs || []).map((d) => ({ ...d.data(), id: d.id }));
+      settings = calendarSettings;
+      resolveEmployee = createLeaveEmployeeResolver(
+        allStaffForAnnual.value,
+        users,
+        [...raw, ...quotaDocs, ...leaveDocs],
+      );
+    }
+    if (includeBalance) {
+      const result = buildAnnualLeaveBalances(
+        quotaDocs,
+        resolveEmployee,
+        users,
+        allStaffForAnnual.value,
+      );
+      quotaByEmp = result.balances;
+      const usersByUid = new Map(users.map((user) => [user.uid, user]));
+      const quotaById = new Map(quotaDocs.map((quota) => [quota.id, quota]));
+      quotaIssues = result.issues.map((issue) => ({
+        ...issue,
+        name: allStaffForAnnual.value.find((s) => String(s.empNo) === issue.empNo)?.name
+          || quotaById.get(issue.id)?.name
+          || usersByUid.get(issue.id)?.displayName
+          || usersByUid.get(issue.id)?.name
+          || "",
+      }));
+    }
+    if (includeUsed) {
+      const holidays = normalizeDateSet(settings.publicHolidays);
+      const makeupDays = normalizeDateSet(settings.makeupWorkdays);
+      const isLeaveWorkday = (date) => {
+        const day = parseLocalDate(date).getDay();
+        return !holidays.has(date) && (day !== 0 && day !== 6 || makeupDays.has(date));
+      };
+      const usersByUid = new Map(users.map((user) => [user.uid, user]));
+      const today = toLocalYmd(new Date());
+      for (const leave of leaveDocs) {
+        if (!["特休", "年假（特休）"].includes(normalizeLeaveType(leave.type))) continue;
+        const leaveStart = resolveLeaveStartDate(leave);
+        const leaveEnd = resolveLeaveEndDate(leave);
+        if (leaveStart > today) continue;
+        if (!overlapRange(leaveStart, leaveEnd, `${year}-${start.slice(4, 6)}-01`, getMonthBounds(end).end)) continue;
+        const months = annualLeaveByMonth({ ...leave, startDate: leaveStart, endDate: leaveEnd }, isLeaveWorkday, today);
+        const periodMonths = Object.entries(months).filter(([month]) => month >= start && month <= end);
+        if (!periodMonths.length) continue;
+        const empNo = resolveEmployee(leave);
+        if (!empNo) {
+          const uid = String(leave.uid || leave.userId || leave.staffUid || "").trim();
+          const user = usersByUid.get(uid);
+          unmatchedLeaves.push({
+            id: leave.id,
+            name: leave.name || user?.displayName || user?.name || "",
+            date: leaveStart === leaveEnd ? leaveStart : `${leaveStart} ~ ${leaveEnd}`,
+            duration: leave.unit === "小時"
+              ? `${leave.hours ?? "—"} 小時`
+              : `${leave.days ?? "—"} 天`,
+          });
+          continue;
+        }
+        const existing = leaveByEmp.get(empNo) || {};
+        for (const [month, days] of periodMonths) {
+          existing[month] = (existing[month] || 0) + days;
+        }
+        if (Object.keys(existing).length) leaveByEmp.set(empNo, existing);
+      }
+    }
+
     // 去重：同一 (empNo, yyyyMM) 優先保留新格式 (uid-based) 文件
     const dedup = new Map();
     for (const r of raw) {
@@ -2275,9 +2395,17 @@ async function loadAnnualReport() {
         const rec = records.find((r) => r.yyyyMM === year + mm);
         const values = {};
         for (const c of selectedCols) {
-          const v = getAnnualFieldValue(rec, c.key);
+          if (c.key === "annualLeaveBalance") {
+            values[c.key] = null;
+            continue;
+          }
+          const v = c.key === "annualLeaveUsed"
+            ? roundLeaveDays(leaveByEmp.get(targetEmpNo)?.[year + mm] || 0)
+            : getAnnualFieldValue(rec, c.key);
           values[c.key] = v;
-          totals[c.key] += v;
+          totals[c.key] = c.key === "annualLeaveUsed"
+            ? roundLeaveDays(totals[c.key] + v)
+            : totals[c.key] + v;
         }
         rows.push({
           month: m,
@@ -2286,11 +2414,14 @@ async function loadAnnualReport() {
           values,
         });
       }
+      if (includeBalance) totals.annualLeaveBalance = quotaByEmp.get(targetEmpNo) ?? null;
       annualResult.value = {
         mode: "single",
         year,
         periodLabel,
         columns: selectedCols,
+        unmatchedLeaves,
+        quotaIssues,
         staff,
         rows,
         totals,
@@ -2301,6 +2432,12 @@ async function loadAnnualReport() {
         const en = String(r.empNo ?? "");
         if (!byEmp.has(en)) byEmp.set(en, []);
         byEmp.get(en).push(r);
+      }
+      for (const en of new Set([...leaveByEmp.keys(), ...quotaByEmp.keys()])) {
+        const staff = allStaffForAnnual.value.find((s) => String(s.empNo) === en);
+        if (!includeAll && !activeSet.has(en)) continue;
+        if (isForeignGroup && !isForeignWorkerRecord(staff) && !byEmp.has(en)) continue;
+        if (!byEmp.has(en)) byEmp.set(en, []);
       }
       const empNos = Array.from(byEmp.keys()).sort((a, b) => {
         const an = Number(a);
@@ -2318,12 +2455,17 @@ async function loadAnnualReport() {
         const sample = recs[0] || {};
         const values = {};
         for (const c of selectedCols) {
-          const sum = recs.reduce(
-            (s, r) => s + getAnnualFieldValue(r, c.key),
-            0,
-          );
+          if (c.key === "annualLeaveBalance") {
+            values[c.key] = quotaByEmp.get(en) ?? null;
+            continue;
+          }
+          const sum = c.key === "annualLeaveUsed"
+            ? roundLeaveDays(Object.values(leaveByEmp.get(en) || {}).reduce((s, v) => s + roundLeaveDays(v), 0))
+            : recs.reduce((s, r) => s + getAnnualFieldValue(r, c.key), 0);
           values[c.key] = sum;
-          totals[c.key] += sum;
+          totals[c.key] = c.key === "annualLeaveUsed"
+            ? roundLeaveDays(totals[c.key] + sum)
+            : totals[c.key] + sum;
         }
         const monthlyData = {};
         for (const m of monthsInRange) {
@@ -2336,11 +2478,16 @@ async function loadAnnualReport() {
         rows.push({
           empNo: en,
           name: staff?.name || sample.name || "",
-          dept: sample.dept || "",
+          dept: sample.dept || staff?.dept || "",
           monthCount: recs.length,
           values,
           monthlyData,
         });
+      }
+      if (includeBalance) {
+        totals.annualLeaveBalance = quotaIssues.some((issue) => issue.affectsTotal)
+          ? null
+          : sumAnnualLeaveBalances(rows.map((row) => row.values.annualLeaveBalance));
       }
       const groupLabel = isForeignGroup
         ? "外勞（部門4，在職）"
@@ -2353,6 +2500,8 @@ async function loadAnnualReport() {
         periodLabel,
         groupLabel,
         columns: selectedCols,
+        unmatchedLeaves,
+        quotaIssues,
         rows,
         totals,
       };
@@ -2368,7 +2517,7 @@ function printAnnualReport() {
   if (!annualResult.value) return;
   const R = annualResult.value;
   const cols = R.columns;
-  const fmt = (v) => (Number(v) || 0).toLocaleString();
+  const fmt = formatAnnualValue;
 
   let head;
   let bodyRows;
@@ -2427,6 +2576,10 @@ tr.total-row th, tr.total-row td { font-weight: bold; background: #fff7d6; }
 <p class="sub">列印時間：${new Date().toLocaleString("zh-TW")}　欄位：${cols
     .map((c) => c.label)
     .join("、")}</p>
+${cols.some((c) => c.key === "annualLeaveUsed") ? '<p class="sub">已休特休依核准請假單統計至今天（含），8 小時為 1 天；跨月按工作日分攤。</p>' : ""}
+${cols.some((c) => c.key === "annualLeaveBalance") ? '<p class="sub">未休特休與所選年度無關，優先使用員工資料電子郵件對應帳號的配額；主要帳號沒有配額時，暫用最近有配額帳號的餘額，僅供參考。個人報表顯示於合計列。— 表示沒有可用的餘額資料。</p>' : ""}
+${R.unmatchedLeaves.length ? `<p class="sub">注意：有 ${R.unmatchedLeaves.length} 筆特休單無法對應員工，未計入報表。</p>` : ""}
+${R.quotaIssues.length ? `<p class="sub">注意：有 ${R.quotaIssues.length} 筆特休配額需要確認，詳見報表畫面。</p>` : ""}
 <table><thead>${head}</thead><tbody>${bodyRows}</tbody><tfoot>${footer}</tfoot></table>
 </body></html>`;
 
@@ -2794,17 +2947,23 @@ function exportAnnualCSV() {
   const R = annualResult.value;
   const cols = R.columns;
   const lines = [];
+  if (R.unmatchedLeaves.length) {
+    lines.push([`注意：有 ${R.unmatchedLeaves.length} 筆特休單無法對應員工，未計入報表`, ...R.unmatchedLeaves.map((leave) => leave.id)].map(csvCell).join(","));
+  }
+  if (R.quotaIssues.length) {
+    lines.push([`注意：有 ${R.quotaIssues.length} 筆特休配額需要確認`, ...R.quotaIssues.map((issue) => `${issue.id}：${issue.reason}`)].map(csvCell).join(","));
+  }
   if (R.mode === "single") {
     lines.push(["月份", ...cols.map((c) => c.label)].map(csvCell).join(","));
     for (const row of R.rows) {
       lines.push(
-        [row.monthLabel, ...cols.map((c) => row.values[c.key] || 0)]
+        [row.monthLabel, ...cols.map((c) => row.values[c.key] ?? "—")]
           .map(csvCell)
           .join(","),
       );
     }
     lines.push(
-      ["年度合計", ...cols.map((c) => R.totals[c.key] || 0)]
+      ["年度合計", ...cols.map((c) => R.totals[c.key] ?? "—")]
         .map(csvCell)
         .join(","),
     );
@@ -2820,7 +2979,7 @@ function exportAnnualCSV() {
           row.empNo,
           row.name,
           row.dept || "",
-          ...cols.map((c) => row.values[c.key] || 0),
+          ...cols.map((c) => row.values[c.key] ?? "—"),
           row.monthCount,
         ]
           .map(csvCell)
@@ -2828,7 +2987,7 @@ function exportAnnualCSV() {
       );
     }
     lines.push(
-      ["", "", R.groupLabel ? `${R.groupLabel}合計` : "全公司合計", ...cols.map((c) => R.totals[c.key] || 0), ""]
+      ["", "", R.groupLabel ? `${R.groupLabel}合計` : "全公司合計", ...cols.map((c) => R.totals[c.key] ?? "—"), ""]
         .map(csvCell)
         .join(","),
     );
@@ -3217,6 +3376,11 @@ async function loadStaff() {
   const all = snap.docs.map((d) => ({
     empNo: String(d.data().empNo || d.id),
     name: d.data().name || "",
+    email: d.data().email || "",
+    uid: d.data().uid || "",
+    dept: d.data().dept || "",
+    deptName: d.data().deptName || "",
+    isForeignWorker: d.data().isForeignWorker === true,
     status: d.data().status || "",
     endDate:
       d.data().endDate ||
@@ -5099,6 +5263,15 @@ function mealTotals(r) {
   color: #888;
   padding: 1rem 0;
   font-size: 0.9rem;
+}
+.annual-leave-warning {
+  margin: 12px 0;
+  padding: 10px 12px;
+  color: #8a3c00;
+  background: #fff3d6;
+  border: 1px solid #e6b866;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
 }
 .annual-summary {
   font-size: 0.95rem;

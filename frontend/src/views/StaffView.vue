@@ -113,6 +113,7 @@
               </td>
               <td>
                 <button class="btn-aux" @click="openEdit(s)">編輯</button>
+                <button class="btn-aux" @click="openAccountPreview(s)">帳號資料檢查</button>
               </td>
             </tr>
             <tr v-if="filtered.length === 0">
@@ -174,6 +175,41 @@
           </button>
           <button class="btn-aux" @click="closeImport">取消</button>
         </div>
+      </div>
+    </div>
+
+    <!-- 帳號資料檢查 -->
+    <div v-if="accountPreview.open" class="modal-backdrop" @click.self="closeAccountPreview">
+      <div class="modal-box">
+        <h2>帳號資料檢查</h2>
+        <p>{{ accountPreview.staff.empNo }} {{ accountPreview.staff.name }}</p>
+        <p>僅供檢查，不會移轉或修改資料。僅列出工號或主要電子郵件可明確對應的帳號，及記錄了帳號 UID 的資料；未包含無 UID 的舊資料。</p>
+        <p v-if="accountPreview.loading">載入中…</p>
+        <p v-else-if="accountPreview.error" class="err-msg">{{ accountPreview.error }}</p>
+        <template v-else-if="accountPreview.result">
+          <div class="table-wrap">
+            <table class="rec-table">
+              <thead>
+                <tr><th>帳號</th><th>配額</th><th>請假</th><th>加班</th><th>打卡</th><th>補登</th><th>薪資</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="account in accountPreview.result.accounts" :key="account.uid">
+                  <td>{{ account.email || account.uid }}{{ account.isPrimary ? "（主要）" : "" }}</td>
+                  <td>{{ account.hasQuota ? "有" : "無" }}</td>
+                  <td>{{ account.records.leaveRequests.length }}</td>
+                  <td>{{ account.records.overtimeRequests.length }}</td>
+                  <td>{{ account.records.attendance.length }}</td>
+                  <td>{{ account.records.attendanceCorrectionRequests.length }}</td>
+                  <td>{{ account.records.payroll.length }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p>不同帳號有同日期打卡：{{ accountPreview.result.conflicts.attendanceDates.join("、") || "無" }}</p>
+          <p>不同帳號有同月份薪資：{{ accountPreview.result.conflicts.payrollMonths.join("、") || "無" }}</p>
+          <p>請假與加班僅顯示筆數；相同日期未必是重複資料。</p>
+        </template>
+        <div class="modal-actions"><button class="btn-aux" @click="closeAccountPreview">關閉</button></div>
       </div>
     </div>
 
@@ -416,6 +452,7 @@ import {
 import {
   collection,
   getDocs,
+  getDoc,
   doc,
   setDoc,
   updateDoc,
@@ -424,6 +461,7 @@ import {
   where,
   writeBatch,
 } from "firebase/firestore";
+import { resolveAccountChangeUsers, summarizeAccountRecords } from "../utils/accountChangePreview";
 
 let XLSX;
 
@@ -680,6 +718,59 @@ async function fetchStaff() {
   staffList.value = snap.docs.map((d) =>
     normalizeStaffRecord({ id: d.id, ...d.data() }),
   );
+}
+
+const accountPreview = ref({ open: false, loading: false, error: "", staff: null, result: null });
+let accountPreviewRequest = 0;
+const accountRecordCollections = [
+  "leaveRequests",
+  "overtimeRequests",
+  "attendance",
+  "attendanceCorrectionRequests",
+  "payroll",
+];
+
+function closeAccountPreview() {
+  accountPreviewRequest += 1;
+  accountPreview.value.open = false;
+}
+
+async function openAccountPreview(staff) {
+  const requestId = ++accountPreviewRequest;
+  accountPreview.value = { open: true, loading: true, error: "", staff, result: null };
+  try {
+    if (staffList.value.filter((s) => String(s.empNo || "").trim() === String(staff.empNo || "").trim()).length !== 1) {
+      throw new Error("此工號對應多筆員工資料，請先確認");
+    }
+    const usersSnap = await getDocs(collection(db, "Users"));
+    const users = usersSnap.docs.map((d) => ({ ...d.data(), uid: d.id }));
+    const { primary, linked } = resolveAccountChangeUsers(staff, users);
+    const accounts = await Promise.all(linked.map(async (user) => {
+      const [quota, ...snapshots] = await Promise.all([
+        getDoc(doc(db, "leaveQuota", user.uid)),
+        ...accountRecordCollections.map((name) =>
+          getDocs(query(collection(db, name), where("uid", "==", user.uid))),
+        ),
+      ]);
+      return {
+        uid: user.uid,
+        email: user.email || "",
+        isPrimary: user.uid === primary.uid,
+        hasQuota: quota.exists(),
+        records: Object.fromEntries(accountRecordCollections.map((name, index) => [
+          name,
+          snapshots[index].docs.map((d) => d.data()),
+        ])),
+      };
+    }));
+    if (requestId !== accountPreviewRequest) return;
+    accountPreview.value.result = { accounts, conflicts: summarizeAccountRecords(accounts) };
+  } catch (error) {
+    if (requestId !== accountPreviewRequest) return;
+    accountPreview.value.error = `檢查失敗：${error.message || error}`;
+  } finally {
+    if (requestId === accountPreviewRequest) accountPreview.value.loading = false;
+  }
 }
 
 // ── 匯入 Excel ────────────────────────────────────────────
